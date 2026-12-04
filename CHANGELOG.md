@@ -2,7 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.8.0] - Unreleased
+
+### Changed
+- Upgrade FastMCP from 3.x to 4.2.6 (mcp SDK 2.3.0). FastMCP 4 speaks the
+  2026-07-28 MCP protocol revision and negotiates backward to older clients,
+  so Claude Desktop / Cursor / Claude Code connections keep working unchanged.
+- Python floor unchanged: still `>=3.11`. No application code changes were
+  required for the upgrade.
 
 ### Fixed
 - Re-authenticate once when XML-RPC returns `IdentityFailure` / `403 Anonymous`
