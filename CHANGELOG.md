@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Re-authenticate once when XML-RPC returns `IdentityFailure` / `403 Anonymous`
+  after a stale `beaker_auth_token`. Beaker cookies expire after 6 hours and
+  the client previously kept `_authenticated=True`, so `whoami` / `submit_job`
+  failed until the MCP process was restarted.
+
 ## [0.7.1] - 2026-08-19
 
 ### Added

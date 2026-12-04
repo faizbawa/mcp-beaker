@@ -9,7 +9,7 @@ import pytest
 
 from mcp_beaker.client import BeakerClient
 from mcp_beaker.config import BeakerConfig
-from mcp_beaker.exceptions import BeakerAuthenticationError
+from mcp_beaker.exceptions import BeakerAuthenticationError, BeakerXMLRPCError
 
 
 def _make_client(**overrides) -> BeakerClient:
@@ -247,3 +247,55 @@ class TestCallXmlrpcAuthenticated:
             mock_pw.assert_called_once()
             mock_rpc.assert_awaited_once_with("auth.who_am_i")
             assert result == "ok"
+
+    async def test_retries_spnego_on_expired_session(self):
+        """Expired beaker_auth_token must re-SPNEGO once, not stay Anonymous."""
+        client = _make_client(kerberos_backend="http")
+        client._authenticated = True
+        stale = BeakerXMLRPCError(
+            1,
+            "<class 'bkr.server.identity.IdentityFailure'>: "
+            "403 Forbidden: Anonymous access denied",
+        )
+        fresh = {"username": "mbawa", "email_address": "mbawa@redhat.com"}
+
+        def _spnego() -> None:
+            client._authenticated = True
+
+        with (
+            patch.object(client, "_ensure_spnego_auth", side_effect=_spnego) as mock_spnego,
+            patch.object(client, "call_xmlrpc", side_effect=[stale, fresh]) as mock_rpc,
+        ):
+            result = await client.call_xmlrpc_authenticated("auth.who_am_i")
+
+        assert result == fresh
+        assert mock_spnego.call_count == 2
+        assert mock_rpc.await_count == 2
+        assert client._authenticated is True
+
+    async def test_does_not_retry_unrelated_xmlrpc_fault(self):
+        client = _make_client(kerberos_backend="http")
+        other = BeakerXMLRPCError(1, "jobs.upload: invalid XML")
+        with (
+            patch.object(client, "_ensure_spnego_auth") as mock_spnego,
+            patch.object(client, "call_xmlrpc", side_effect=other) as mock_rpc,
+        ):
+            with pytest.raises(BeakerXMLRPCError, match="invalid XML"):
+                await client.call_xmlrpc_authenticated("jobs.upload", "<job/>")
+        mock_spnego.assert_called_once()
+        mock_rpc.assert_awaited_once()
+
+    async def test_raises_if_retry_still_anonymous(self):
+        client = _make_client(kerberos_backend="http")
+        stale = BeakerXMLRPCError(
+            1,
+            "<class 'bkr.server.identity.IdentityFailure'>: "
+            "403 Forbidden: Anonymous access denied",
+        )
+        with (
+            patch.object(client, "_ensure_spnego_auth"),
+            patch.object(client, "call_xmlrpc", side_effect=[stale, stale]) as mock_rpc,
+        ):
+            with pytest.raises(BeakerXMLRPCError, match="Anonymous"):
+                await client.call_xmlrpc_authenticated("auth.who_am_i")
+        assert mock_rpc.await_count == 2

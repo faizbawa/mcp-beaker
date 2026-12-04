@@ -40,6 +40,12 @@ except ImportError:
 logger = logging.getLogger("mcp-beaker")
 
 
+def _is_anonymous_xmlrpc_fault(exc: BeakerXMLRPCError) -> bool:
+    """True when Beaker rejected the call because the session is anonymous."""
+    text = exc.fault_string.lower()
+    return "identityfailure" in text or "anonymous access denied" in text
+
+
 # ---------------------------------------------------------------------------
 # XML-RPC cookie transport
 # ---------------------------------------------------------------------------
@@ -248,13 +254,15 @@ class BeakerClient:
                 f"Could not connect to Beaker at {self.config.url}: {exc}"
             ) from exc
 
-    async def call_xmlrpc_authenticated(self, method: str, *args: Any) -> Any:
-        """Call an XML-RPC method that requires authentication.
+    def _clear_session(self) -> None:
+        """Drop cached Beaker cookies so the next auth attempt is forced."""
+        self._authenticated = False
+        self._session_cookie = None
+        if self._cookie_transport is not None:
+            self._cookie_transport._cookies.clear()
 
-        Password auth uses XML-RPC ``login_password``.  Kerberos with
-        ``kerberos_backend="http"`` uses native SPNEGO; callers using the
-        ``bkr`` CLI path bypass this method entirely.
-        """
+    async def _ensure_xmlrpc_auth(self) -> None:
+        """Establish a Beaker XML-RPC session if the configured method needs one."""
         if self.config.auth_method == "password":
             await asyncio.to_thread(self._ensure_password_auth)
         elif (
@@ -262,7 +270,31 @@ class BeakerClient:
             and self.config.kerberos_backend == "http"
         ):
             await asyncio.to_thread(self._ensure_spnego_auth)
-        return await self.call_xmlrpc(method, *args)
+
+    async def call_xmlrpc_authenticated(self, method: str, *args: Any) -> Any:
+        """Call an XML-RPC method that requires authentication.
+
+        Password auth uses XML-RPC ``login_password``.  Kerberos with
+        ``kerberos_backend="http"`` uses native SPNEGO; callers using the
+        ``bkr`` CLI path bypass this method entirely.
+
+        Beaker's ``beaker_auth_token`` cookie expires (typically 6 hours).
+        If a cached session is rejected as Anonymous, re-authenticate once
+        and retry. A second Anonymous fault is raised as-is.
+        """
+        await self._ensure_xmlrpc_auth()
+        try:
+            return await self.call_xmlrpc(method, *args)
+        except BeakerXMLRPCError as exc:
+            if not _is_anonymous_xmlrpc_fault(exc):
+                raise
+            logger.info(
+                "Beaker XML-RPC session expired (%s); re-authenticating",
+                exc.fault_string,
+            )
+            self._clear_session()
+            await self._ensure_xmlrpc_auth()
+            return await self.call_xmlrpc(method, *args)
 
     # -- REST / HTTP --------------------------------------------------------
 
