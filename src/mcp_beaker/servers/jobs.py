@@ -408,8 +408,10 @@ async def watch_job(
     constraints, suggestions) and, when a corrected XML can be generated and
     retries remain, asks before resubmitting (MRTR confirmation on modern
     clients, task input on clients with the tasks extension, elicitation on
-    legacy clients); a declined or unanswered confirmation ends the watch
-    with the analysis report and nothing is resubmitted. Progress is
+    legacy clients). The confirmation fails closed: a declined, unanswered,
+    errored, or unvalidatable confirmation ends the watch with the analysis
+    report and nothing is resubmitted, and every retry cycle asks again --
+    one affirmative authorizes exactly one resubmission. Progress is
     reported to clients that request progress notifications. Also works on
     already-finished jobs for post-mortem analysis.
     """
@@ -435,6 +437,23 @@ async def watch_job(
         current_id = resumed["current_id"]
         retries_used = resumed["retries_used"]
         corrected_xml = resumed["corrected_xml"]
+
+    # Fail-closed gate for the confirmation channel. An affirmative in
+    # ctx.input_responses may authorize a resubmit ONLY when it answers THIS
+    # watch's question, proven by the echoed request_state having validated
+    # into `resumed`. An answer with no (or corrupt) state is exactly what a
+    # failed confirmation round-trip looks like from inside the tool: the
+    # SDK's requestState boundary has already rejected the client's echo
+    # with "Invalid or expired requestState" (mcp/server/request_state.py,
+    # e.g. a >600s token TTL expiry or an args-binding mismatch), and the
+    # client's retry then re-sends the stale answer without the state. Such
+    # an answer must end the watch, never resubmit -- observed live as an
+    # unconfirmed auto-resubmit of a corrected job (J:1200580179).
+    stale_answer = resumed is None and _retry_answer_present(ctx)
+    # One affirmative authorizes one resubmission: after consuming the
+    # channel's answer, later retry cycles in this same invocation must ask
+    # again rather than re-reading the same answer.
+    answer_consumed = False
 
     while True:
         if corrected_xml is None:
@@ -503,21 +522,47 @@ async def watch_job(
         # On modern/task clients the first round returns an InputRequiredResult
         # (nothing is submitted) and the re-entered call reads the answer; a
         # decline or non-answer ends the watch. Legacy sync clients get an
-        # inline elicitation round-trip.
-        granted = await ask_confirmation(
-            ctx,
-            f"Job J:{current_id} failed: {_failure_summary(full_report_parts)}. "
-            f"Resubmit with the known fix (auto-retry {retries_used + 1}/{max_retries})?",
-            key=_RETRY_KEY,
-            request_state=json.dumps(
-                {
-                    "report": full_report_parts,
-                    "current_id": current_id,
-                    "retries_used": retries_used,
-                    "corrected_xml": corrected_xml,
-                }
-            ),
-        )
+        # inline elicitation round-trip. Every route out of this gate fails
+        # closed: the answer is honored only when the resume state validated
+        # it as THIS watch's confirmation, each retry cycle needs its own
+        # affirmative, and an error while asking ends the watch with the
+        # report instead of propagating (or worse, resubmitting).
+        if stale_answer:
+            full_report_parts.append(
+                "\nAuto-retry confirmation could not be validated -- an answer "
+                "arrived without the watch state it belongs to, so the "
+                "confirmation round-trip failed. Ending watch. "
+                "The suggested fix was NOT submitted; review the analysis "
+                "above and resubmit manually via submit_job or clone_job "
+                "if wanted."
+            )
+            break
+        try:
+            granted = await ask_confirmation(
+                ctx,
+                f"Job J:{current_id} failed: {_failure_summary(full_report_parts)}. "
+                f"Resubmit with the known fix (auto-retry {retries_used + 1}/{max_retries})?",
+                key=_RETRY_KEY,
+                request_state=json.dumps(
+                    {
+                        "report": full_report_parts,
+                        "current_id": current_id,
+                        "retries_used": retries_used,
+                        "corrected_xml": corrected_xml,
+                    }
+                ),
+                ignore_responses=answer_consumed,
+            )
+        except Exception as exc:
+            logger.error("Retry confirmation failed for J:%s: %s", current_id, exc)
+            full_report_parts.append(
+                "\nAuto-retry confirmation could not be completed -- asking for "
+                f"confirmation failed: {exc}. Ending watch. "
+                "The suggested fix was NOT submitted; review the analysis "
+                "above and resubmit manually via submit_job or clone_job "
+                "if wanted."
+            )
+            break
         if isinstance(granted, InputRequiredResult):
             return granted
         if granted is not True:
@@ -528,6 +573,9 @@ async def watch_job(
             )
             break
 
+        # The affirmative is spent: any later retry cycle in this invocation
+        # must ask again (ask_confirmation gets ignore_responses=True).
+        answer_consumed = True
         retries_used += 1
         full_report_parts.append(f"\n--- Auto-retry {retries_used}/{max_retries} ---")
 
@@ -676,6 +724,26 @@ _ACTIVE_STATUSES = {"Running", "Reserved", "Waiting", "Installing", "Scheduled"}
 _RETRY_KEY = "watch_job_retry"
 
 
+def _channel_responses(ctx: Context) -> dict[str, Any] | None:
+    """Read ``ctx.input_responses`` without letting a malformed payload raise.
+
+    The property reparses the raw wire params, so a malformed
+    ``inputResponses`` field makes it raise; that must never kill the watch
+    before the report exists, so read it defensively everywhere.
+    """
+    try:
+        responses = getattr(ctx, "input_responses", None)
+    except Exception:
+        return None
+    return responses if isinstance(responses, dict) else None
+
+
+def _retry_answer_present(ctx: Context) -> bool:
+    """True when the confirmation channel carries an answer to our retry ask."""
+    responses = _channel_responses(ctx)
+    return responses is not None and _RETRY_KEY in responses
+
+
 def _load_watch_state(ctx: Context) -> dict[str, Any] | None:
     """Restore the watch state carried by a prior retry-confirmation ask.
 
@@ -683,13 +751,17 @@ def _load_watch_state(ctx: Context) -> dict[str, Any] | None:
     being present in ``ctx.input_responses``; the state itself travels in the
     echoed ``ctx.request_state`` (sealed on the wire by the framework, or
     Redis-backed in a task worker). Returns ``None`` on a fresh call -- and
-    also when the state is missing or corrupt, in which case the tool simply
-    re-watches the original job and re-derives everything.
+    also when the state is missing or corrupt, in which case the answer on
+    the channel is stale (it cannot be matched to this watch) and the caller
+    must fail closed rather than honor it.
     """
-    responses = getattr(ctx, "input_responses", None)
-    if not isinstance(responses, dict) or _RETRY_KEY not in responses:
+    responses = _channel_responses(ctx)
+    if responses is None or _RETRY_KEY not in responses:
         return None
-    raw = getattr(ctx, "request_state", None)
+    try:
+        raw = getattr(ctx, "request_state", None)
+    except Exception:
+        return None
     if not isinstance(raw, str):
         return None
     try:

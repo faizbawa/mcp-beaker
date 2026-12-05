@@ -6,6 +6,26 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed (live validation)
 
+- **`watch_job` auto-retry could resubmit with no confirmation at all** (fail-open,
+  live incident: a corrected job J:1200580179 was resubmitted unconfirmed). The
+  observed chain: the MRTR answer leg failed at the protocol layer ("Invalid or
+  expired requestState" — the mcp SDK's requestState boundary rejecting the
+  client's echoed state token, e.g. after the 600s TTL), and the client's retry
+  then re-sent the affirmative `inputResponses` without the state.
+  `ask_confirmation` honored any affirmative on the channel regardless of
+  whether the state it answered had validated, and `_load_watch_state` treated
+  missing/corrupt state as "just re-derive everything" — so the stale answer
+  authorized the resubmit. The retry gate is now fail-closed: an affirmative
+  whose `request_state` did not validate ends the watch with the analysis
+  report and nothing is resubmitted; any exception from the confirmation
+  machinery (guard or elicit) ends the watch the same way instead of
+  propagating; and one affirmative authorizes exactly one resubmission —
+  each retry cycle asks again (`ask_confirmation` gained
+  `ignore_responses=` for that). `ctx.input_responses` is also read
+  defensively now (a malformed wire payload makes the property raise).
+  The failure-analysis text no longer claims the fix "will be resubmitted
+  automatically".
+
 - **Task-mode tools crashed on lifespan access** — `beaker_client`/`beaker_settings` read `ctx.request_context.lifespan_context`, which is `None` inside a background task worker (no wire request). They now fall back to the server-cached lifespan result via the `ctx.lifespan_context` property. Found by the first live task-mode `reserve_system` call.
 - **`search_tasks` limit was ignored** — Beaker's `tasks.filter` XML-RPC method has no server-side limit (an unknown `limit` filter key is silently ignored), so a broad `osmajor` query returned the entire task library (24,372 tasks, riding the ~200KB byte cap). The limit is now applied client-side after fetching; the filters dict no longer carries a bogus key.
 - **`get_system_history` `since` parameter raised an XML-RPC fault** — the string was passed unmarshaled; it is now converted to `xmlrpc.client.DateTime` as Beaker requires.

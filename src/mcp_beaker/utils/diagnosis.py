@@ -325,7 +325,10 @@ async def attempt_auto_fix(
     corrected = _generate_corrected_xml(xml_text, reasons, constraints)
     if corrected:
         lines.append("")
-        lines.append("A corrected XML was auto-generated and will be resubmitted automatically.")
+        lines.append(
+            "A corrected XML was auto-generated. Nothing is submitted yet -- "
+            "watch_job asks for confirmation before resubmitting it."
+        )
     else:
         lines.append("")
         lines.append(

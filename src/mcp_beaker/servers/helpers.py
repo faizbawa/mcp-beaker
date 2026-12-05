@@ -95,6 +95,7 @@ async def ask_confirmation(
     *,
     key: str = "confirm",
     request_state: str | None = None,
+    ignore_responses: bool = False,
 ) -> InputRequiredResult | bool:
     """Dual-era, dual-mode ask-first confirmation guard. Fails closed.
 
@@ -111,9 +112,19 @@ async def ask_confirmation(
     Returns ``InputRequiredResult`` when the question must be sent, ``True``
     when the user answered affirmatively, ``False`` when the user declined,
     cancelled, or answered nothing for our channel (fail closed).
+
+    ``ignore_responses`` (guard mode only) skips reading the channel's
+    answers and issues a fresh question. A caller that already consumed the
+    affirmative in this invocation must pass it for every later ask, so one
+    answer cannot authorize several side effects -- each round needs its own
+    confirmed affirmative. The answer is only trustworthy when the caller
+    has validated the echoed ``request_state`` belongs to this question; the
+    guard itself cannot check that (it is stateless), so a caller passing
+    ``request_state`` must treat an answer without valid state as NOT
+    granted and fail closed.
     """
     if _wants_guard_pattern(ctx):
-        responses = getattr(ctx, "input_responses", None)
+        responses = None if ignore_responses else getattr(ctx, "input_responses", None)
         if not isinstance(responses, dict) or not responses:
             return InputRequiredResult(
                 result_type="input_required",

@@ -124,6 +124,27 @@ src/mcp_beaker/
   and re-runs the tool when the client answers via `tasks/update`; the
   synchronous MRTR path re-invokes the tool the same way, so one code path
   serves both (`watch_job`'s retry confirmation is the worked example).
+- **Ask-first confirmations must fail closed, absolutely** (live incident:
+  an unconfirmed auto-resubmit of job J:1200580179). The mcp SDK's
+  `RequestStateBoundary` (`mcp/server/request_state.py`) seals
+  `InputRequiredResult.request_state` into a token the client echoes back,
+  and rejects a bad echo with the frozen wire error "Invalid or expired
+  requestState" (default token TTL is 600s; an args mismatch, a server
+  restart with the default ephemeral key, or a slow answer all trigger it —
+  upstream behavior, not a bug). When that happens the client's retry can
+  re-send `ctx.input_responses` WITHOUT the state, so a guard answer is
+  only trustworthy when the state it answers validated. Rules, enforced by
+  `tests/test_modern_features.py`: (1) an affirmative whose
+  `request_state` did not validate must end the operation with the report
+  and no side effect (`watch_job`'s `stale_answer` gate); (2) any exception
+  from the confirmation machinery ends the operation the same way — never
+  propagates past the tool, never falls through to the action; (3) one
+  affirmative authorizes exactly one side effect — pass
+  `ask_confirmation(..., ignore_responses=True)` for later asks in the same
+  invocation so a consumed answer is not re-read; (4) `ctx.input_responses`
+  can itself raise on a malformed wire payload — read it via the defensive
+  helpers in `servers/jobs.py` (`_channel_responses`), never bare
+  `getattr` in a report-bearing path.
 - `ResponseLimitingMiddleware` nulls a limited tool's advertised
   `outputSchema`, so it is SCOPED to `UNBOUNDED_OUTPUT_TOOLS` in
   `servers/__init__.py`. Tools there return formatted strings with no
