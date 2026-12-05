@@ -34,7 +34,11 @@ def _make_client(**overrides) -> BeakerClient:
 
 
 def _install_transport(client: BeakerClient, handler) -> None:
-    client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    # follow_redirects=True matches the real shared client's configuration.
+    client._http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +49,6 @@ def _install_transport(client: BeakerClient, handler) -> None:
 class TestRetryAfterParsing:
     def test_delta_seconds(self):
         assert _retry_after_seconds("5") == 5.0
-        assert _retry_after_seconds("0") == 0.0
 
     def test_capped_at_maximum(self):
         assert _retry_after_seconds("120") == 30.0
@@ -58,6 +61,18 @@ class TestRetryAfterParsing:
     def test_garbage_header_falls_back_to_default(self):
         assert _retry_after_seconds("soon") == 1.0
 
+    def test_non_positive_values_clamped_to_default(self):
+        """Zero/negative waits must not fail open (asyncio.sleep returns
+        immediately), so they fall back to the default wait."""
+        assert _retry_after_seconds("0") == 1.0
+        assert _retry_after_seconds("-5") == 1.0
+
+    def test_non_finite_values_clamped_to_default(self):
+        """float("nan")/float("inf") parse but would poison asyncio.sleep."""
+        assert _retry_after_seconds("nan") == 1.0
+        assert _retry_after_seconds("inf") == 1.0
+        assert _retry_after_seconds("-inf") == 1.0
+
     def test_http_date_in_future(self):
         when = datetime.now(tz=UTC) + timedelta(hours=1)
         assert _retry_after_seconds(when.strftime("%a, %d %b %Y %H:%M:%S GMT")) == 30.0
@@ -65,6 +80,17 @@ class TestRetryAfterParsing:
     def test_http_date_in_past_falls_back_to_default(self):
         when = datetime.now(tz=UTC) - timedelta(hours=1)
         assert _retry_after_seconds(when.strftime("%a, %d %b %Y %H:%M:%S GMT")) == 1.0
+
+    def test_tz_less_http_date_does_not_raise(self):
+        """asctime HTTP-dates parse to a NAIVE datetime; subtracting an
+        aware now() used to raise TypeError instead of mapping to a wait.
+        """
+        # Fixed past date: must fall back to the default, not raise.
+        assert _retry_after_seconds("Sun Nov  6 08:49:37 1994") == 1.0
+        # Future tz-less date: must be treated as UTC and capped, not raise.
+        when = datetime.now(tz=UTC) + timedelta(hours=1)
+        naive = when.strftime("%a %b %d %H:%M:%S %Y")
+        assert _retry_after_seconds(naive) == 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +240,38 @@ class TestErrorMapping:
         _install_transport(client, handler)
         with pytest.raises(BeakerAuthenticationError, match="HTTP 401"):
             await client.rest_get("/systems")
+        await client.aclose()
+
+    async def test_redirect_to_login_page_raises_authentication_error(self):
+        client = _make_client()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/login":
+                return httpx.Response(200, text="sign in")
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "https://beaker.test.example.com/login?next=%2Fsystems",
+                },
+            )
+
+        _install_transport(client, handler)
+        with pytest.raises(BeakerAuthenticationError, match="redirected to login"):
+            await client.rest_get("/systems")
+        await client.aclose()
+
+    async def test_loginish_hostname_is_not_a_login_redirect(self):
+        """A Beaker host named loginnode01 must not trip the redirect
+        detector — the check matches the URL path, not the whole URL."""
+        client = _make_client(url="https://loginnode01.example.com")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="ok")
+
+        _install_transport(client, handler)
+        response = await client.rest_get("/systems")
+        assert response.status_code == 200
+        assert response.text == "ok"
         await client.aclose()
 
     async def test_post_json_ensures_auth_and_sends_body(self):

@@ -121,7 +121,8 @@ import click
 @click.option("--read-only", is_flag=True, help="Disable all write tools")
 @click.option(
     "--enabled-tools",
-    help="Comma-separated list of tools to enable (all if not specified)",
+    help="Comma-separated allowlist of write-capable tools (write tools not "
+    "listed are blocked; read tools are always available)",
 )
 def main(
     verbose: int,

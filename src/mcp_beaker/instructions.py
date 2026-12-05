@@ -11,14 +11,17 @@ distros, and test jobs.
 - Auth is Kerberos by default (negotiated server-side from the
   environment; no credentials are passed through tool calls). Call
   `whoami` first to verify the session works.
-- Beaker session cookies expire after ~6 hours. The server re-authenticates
-  automatically; if auth errors persist across calls, restart it.
+- Beaker session cookies expire after ~6 hours. XML-RPC calls re-authenticate
+  automatically when Beaker reports an anonymous session; pure-REST flows do
+  not — if auth errors persist across calls, restart the server.
 
 ## Finding hardware
 - `search_systems` for hardware-attribute queries (CPU vendor/model,
-  arch, memory, pool, owner); `list_systems` for availability presets
-  (`available` / `free` / `all`). Both use Beaker `advancedsearch`
-  syntax and are capped — narrow filters beat dumping inventory.
+  arch, memory, pool, owner), which map to Beaker `advancedsearch`
+  syntax; `list_systems` for availability presets (`available` / `free`
+  / `all`) via REST query parameters — only its `hostname` filter uses
+  `advancedsearch`. Both are capped — narrow filters beat dumping
+  inventory.
 - `get_system_details` / `get_system_status` / `get_system_arches` for a
   single FQDN; `get_system_history` for past usage.
 

@@ -14,7 +14,7 @@ from pydantic import Field
 from mcp_beaker.exceptions import BeakerError, BeakerNotFoundError
 from mcp_beaker.models.job import JobInfo, LogFileEntry
 from mcp_beaker.servers import beaker_client, check_write_allowed, mcp
-from mcp_beaker.servers.helpers import DESTRUCTIVE, READ_ONLY, tool_error
+from mcp_beaker.servers.helpers import DESTRUCTIVE, MUTATING, READ_ONLY, tool_error
 from mcp_beaker.utils.diagnosis import attempt_auto_fix, diagnose_job
 from mcp_beaker.utils.formatting import (
     FAILURE_RESULTS,
@@ -366,7 +366,10 @@ async def cancel_job(
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
     title="Watch Job",
-    annotations=READ_ONLY,
+    # MUTATING, not READ_ONLY: the auto-retry path resubmits jobs, and a
+    # readOnlyHint=true would let clients skip confirmation for that.
+    # It is not primarily destructive either, so not DESTRUCTIVE.
+    annotations=MUTATING,
 )
 async def watch_job(
     ctx: Context,

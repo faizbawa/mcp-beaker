@@ -14,7 +14,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from mcp_beaker.config import ServerSettings
-from mcp_beaker.servers import LifespanContext
+from mcp_beaker.servers import LifespanContext, beaker_lifespan, check_write_allowed, mcp
 from mcp_beaker.servers.general import whoami
 from mcp_beaker.servers.jobs import (
     cancel_job,
@@ -160,3 +160,36 @@ class TestServerSettingsFromEnv:
         ctx = _make_ctx(mock_client, beaker_config, ServerSettings.from_env())
         result = await reserve_system(ctx, fqdn="host1.example.com")
         assert "reserved" in result.lower()
+
+
+class TestLifespanWiring:
+    """Run the real beaker_lifespan (not a hand-built context).
+
+    Covers what the per-tool tests miss: ServerSettings.from_env() wiring
+    of BEAKER_READ_ONLY into the lifespan context (so check_write_allowed
+    actually rejects a write tool) and the client.aclose() teardown.
+    """
+
+    async def test_read_only_env_reaches_settings_and_teardown_closes_client(
+        self,
+        monkeypatch,
+    ):
+        monkeypatch.setenv("BEAKER_URL", "https://beaker.test.example.com")
+        monkeypatch.setenv("BEAKER_READ_ONLY", "true")
+        monkeypatch.delenv("BEAKER_ENABLED_TOOLS", raising=False)
+
+        async with beaker_lifespan(mcp) as lifespan_ctx:
+            assert lifespan_ctx.settings.read_only is True
+            assert lifespan_ctx.config.url == "https://beaker.test.example.com"
+
+            ctx = MagicMock()
+            ctx.request_context.lifespan_context = lifespan_ctx
+            with pytest.raises(ToolError, match="read-only mode"):
+                check_write_allowed(ctx, "power_system")
+
+            # Touch the pooled HTTP client so the teardown has work to do.
+            pooled = lifespan_ctx.client._get_http_client()
+            assert not pooled.is_closed
+
+        assert pooled.is_closed
+        assert lifespan_ctx.client._http_client is None

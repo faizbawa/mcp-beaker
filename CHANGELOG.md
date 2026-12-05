@@ -18,8 +18,11 @@ All notable changes to this project will be documented in this file.
   destructiveHint, idempotentHint, openWorldHint) via shared presets
   (`READ_ONLY` / `DESTRUCTIVE` / etc.) — the MCP spec defaults
   destructiveHint=true when a hint is absent. Read tools are `READ_ONLY`;
-  mutating tools are `DESTRUCTIVE`; `watch_job` is annotated `READ_ONLY`
-  (observing) but remains write-gated because its auto-retry resubmits jobs.
+  mutating tools are `DESTRUCTIVE`; `watch_job` is annotated `MUTATING`:
+  its auto-retry path can resubmit jobs, so a `readOnlyHint=true` would
+  wrongly let clients skip confirmation for a mutating call, but
+  watching/diagnosing is its primary purpose so it is not `DESTRUCTIVE`
+  either. It stays write-gated at runtime regardless of the annotation.
 - Server-level usage instructions (`instructions=` in the MCP handshake):
   concise Beaker-specific agent guidance — auth model, search vs list,
   job lifecycle, reservation workflow, write-gating and output-cap
@@ -76,6 +79,25 @@ All notable changes to this project will be documented in this file.
   after a stale `beaker_auth_token`. Beaker cookies expire after 6 hours and
   the client previously kept `_authenticated=True`, so `whoami` / `submit_job`
   failed until the MCP process was restarted.
+- REST session auth no longer uses httpx's deprecated per-request `cookies=`
+  (15 DeprecationWarnings in the test run under httpx 0.28): the
+  `beaker_auth_token` is sent as an explicit `Cookie:` request header built
+  per request, and the shared client's cookie jar is cleared before every
+  request so a stale `Set-Cookie` can never be replayed — e.g. after the
+  session is cleared while XML-RPC re-auth is pending, or under the `bkr`
+  backend where REST calls must stay anonymous.
+- `Retry-After` parsing hardened: HTTP-dates without a timezone (asctime
+  format) parse to a naive datetime and previously raised a `TypeError`
+  that escaped the mapped error handling — they are now treated as UTC.
+  Non-finite (`nan`/`inf`) and zero/negative waits, which made
+  `asyncio.sleep` return immediately (failing open), now fall back to the
+  1-second default.
+- Login-redirect detection now matches the response URL's *path*
+  (`/login`) instead of substring-matching the whole URL, so a Beaker
+  host whose name merely contains "login" (e.g. `loginnode01.example.com`)
+  is no longer mistaken for an authentication redirect.
+- `--enabled-tools` help text no longer overpromises: the allowlist
+  restricts write-capable tools only; read tools are always available.
 
 ## [0.7.1] - 2026-08-19
 

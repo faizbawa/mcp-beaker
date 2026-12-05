@@ -45,8 +45,9 @@ src/mcp_beaker/
 ├── __init__.py            # entrypoint / CLI (stdio + http transports)
 ├── client.py              # BeakerClient: XML-RPC (CookieTransport) +
 │                          #   REST (shared pooled httpx.AsyncClient via
-│                          #   _request(): cookies, login-redirect detect,
-│                          #   404/401/403 mapping, 429 Retry-After retry)
+│                          #   _request(): session-cookie header,
+│                          #   login-redirect detect, 404/401/403 mapping,
+│                          #   429 Retry-After retry)
 ├── config.py              # BeakerConfig / ServerSettings from env
 ├── instructions.py        # server-level usage instructions (MCP handshake)
 ├── exceptions.py          # BeakerError hierarchy
@@ -85,8 +86,14 @@ src/mcp_beaker/
    via `asyncio.to_thread` (`_ensure_xmlrpc_auth`, `_ensure_rest_auth`,
    `_reauth`) so the event loop is never blocked.
 6. REST calls go through the shared pooled client (`_get_http_client()`,
-   closed in the lifespan teardown via `client.aclose()`); cookies are
-   passed per-request because re-auth rotates the session token.
+   closed in the lifespan teardown via `client.aclose()`); the
+   `beaker_auth_token` session cookie is sent as an explicit
+   `Cookie:` request header assembled per request in `_request()`
+   (re-auth rotates the token, and anonymous calls — e.g. under the
+   `bkr` backend — must send none). Never pass per-request `cookies=`
+   (deprecated in httpx 0.28) and never rely on the shared client's
+   cookie jar: `_request()` clears the jar before every attempt so a
+   stale Set-Cookie can never be replayed.
 
 ## Known gotchas
 

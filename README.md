@@ -227,7 +227,9 @@ Options:
   --auth-method [kerberos|password]        Authentication method
   --kerberos-backend [http|bkr]            Kerberos backend (default: http)
   --read-only                              Disable all write tools (read tools always allowed)
-  --enabled-tools TEXT                     Comma-separated tools to enable
+  --enabled-tools TEXT                     Comma-separated allowlist of write-capable tools
+                                           (write tools not listed are blocked; read tools
+                                           always available)
   --env-file FILE                          Path to .env file
   -v, --verbose                            Increase verbosity (-v info, -vv debug)
   --version                                Show version

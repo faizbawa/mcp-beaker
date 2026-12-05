@@ -164,6 +164,61 @@ class TestSessionCookieInjection:
 
         assert seen["cookie"] is None
 
+    async def test_session_cookie_sent_as_explicit_header(self):
+        """The token travels in a Cookie request header (not httpx's
+        deprecated per-request cookies=, and not the client cookie jar)."""
+        client = _make_client()
+        client._session_cookie = "my-cookie"
+
+        seen: dict[str, str | None] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["cookie"] = request.headers.get("cookie")
+            return httpx.Response(200, text="ok")
+
+        client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            await client.rest_get("/test")
+        finally:
+            await client.aclose()
+
+        assert seen["cookie"] == "beaker_auth_token=my-cookie"
+
+    async def test_jar_cookies_are_not_replayed_after_session_cleared(self):
+        """Set-Cookie accumulated by the shared client must NOT be replayed
+        on later calls: after _clear_session (re-auth pending) or under the
+        bkr backend (anonymous REST), requests must carry no cookie."""
+        client = _make_client()
+        client._session_cookie = "live-token"
+        seen: dict[str, str | None] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["cookie"] = request.headers.get("cookie")
+            if request.url.path == "/one":
+                # Server tries to plant a (stale) session cookie.
+                return httpx.Response(
+                    200,
+                    text="ok",
+                    headers={"Set-Cookie": "beaker_auth_token=stale; Path=/"},
+                )
+            return httpx.Response(200, text="ok")
+
+        client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            await client.rest_get("/one")
+            # The jar really did accumulate the cookie; _request() must
+            # clear it so it is never replayed.
+            assert "beaker_auth_token" in client._http_client.cookies
+            assert seen["cookie"] == "beaker_auth_token=live-token"
+
+            # Simulate _clear_session(): token gone while re-auth pends.
+            client._session_cookie = None
+            await client.rest_get("/two")
+        finally:
+            await client.aclose()
+
+        assert seen["cookie"] is None
+
 
 # ---------------------------------------------------------------------------
 # _reauth dispatches correctly

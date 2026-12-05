@@ -51,13 +51,22 @@ def test_expected_hints_on_representative_tools():
         "list_distro_trees",
         "list_os_families",
         "search_tasks",
-        # watch_job primarily observes and diagnoses; it is still write-gated
-        # because its auto-retry path resubmits jobs.
-        "watch_job",
     ]
     for name in read_only:
         assert name in tools, f"{name} not registered"
         assert tools[name].read_only_hint is True, name
+        assert tools[name].destructive_hint is False, name
+
+    # watch_job is neither read-only nor destructive: its auto-retry path
+    # resubmits jobs (so readOnlyHint=true would wrongly let clients skip
+    # confirmation), but observing/diagnosing is its primary purpose, so it
+    # is not DESTRUCTIVE either. It remains write-gated at runtime.
+    mutating = [
+        "watch_job",
+    ]
+    for name in mutating:
+        assert name in tools, f"{name} not registered"
+        assert tools[name].read_only_hint is False, name
         assert tools[name].destructive_hint is False, name
 
     destructive = [

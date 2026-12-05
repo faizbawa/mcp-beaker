@@ -12,6 +12,7 @@ import asyncio
 import base64
 import http.client
 import logging
+import math
 import ssl
 import xmlrpc.client
 from datetime import UTC, datetime
@@ -53,23 +54,41 @@ def _retry_after_seconds(value: str | None) -> float:
     """Parse a ``Retry-After`` header into a wait in seconds.
 
     Accepts both delta-seconds and HTTP-date forms. The wait is capped at
-    ``_RATE_LIMIT_MAX_WAIT_SECONDS``; a missing or unparseable header
-    falls back to a short default instead of failing open (no wait).
+    ``_RATE_LIMIT_MAX_WAIT_SECONDS``; a missing or unparseable header —
+    or a non-finite (``nan``/``inf``) or non-positive value, which would
+    otherwise make ``asyncio.sleep`` return immediately — falls back to
+    a short default instead of failing open (no wait).
     """
+    wait: float | None = None
     if value:
         stripped = value.strip()
         try:
-            return min(float(stripped), _RATE_LIMIT_MAX_WAIT_SECONDS)
+            wait = float(stripped)
         except ValueError:
             try:
                 when = parsedate_to_datetime(stripped)
+                # parsedate_to_datetime returns a NAIVE datetime for the
+                # tz-less date formats (RFC 850 / asctime); coerce it to
+                # UTC so the subtraction below cannot raise TypeError.
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=UTC)
+                wait = (when - datetime.now(tz=UTC)).total_seconds()
             except (TypeError, ValueError):
-                when = None
-            if when is not None:
-                delta = (when - datetime.now(tz=UTC)).total_seconds()
-                if delta > 0:
-                    return min(delta, _RATE_LIMIT_MAX_WAIT_SECONDS)
-    return _RATE_LIMIT_DEFAULT_WAIT_SECONDS
+                wait = None
+    if wait is None or not math.isfinite(wait) or wait <= 0:
+        return _RATE_LIMIT_DEFAULT_WAIT_SECONDS
+    return min(wait, _RATE_LIMIT_MAX_WAIT_SECONDS)
+
+
+def _is_login_redirect(url: httpx.URL) -> bool:
+    """True when a followed redirect landed on the Beaker login page.
+
+    Compares the URL path (``/login``) rather than substring-matching the
+    whole URL, so a Beaker host whose name merely contains "login"
+    (e.g. ``loginnode01.example.com``) is not mistaken for a redirect.
+    """
+    path = urlparse(str(url)).path
+    return path == "/login" or path.startswith("/login/")
 
 
 def _is_anonymous_xmlrpc_fault(exc: BeakerXMLRPCError) -> bool:
@@ -355,9 +374,11 @@ class BeakerClient:
 
         A single client is reused across every REST call so TCP/TLS
         connections are pooled instead of being re-established (and
-        re-handshaked) per call. Cookies are supplied per-request rather
-        than baked into the client because the session token can be
-        rotated by re-authentication.
+        re-handshaked) per call. The Beaker session token is NOT stored
+        on the client (neither per-request ``cookies=``, deprecated in
+        httpx 0.28, nor the client cookie jar, which would replay stale
+        tokens after ``_clear_session``); it travels as an explicit
+        ``Cookie`` header assembled per request in ``_request()``.
         """
         if self._http_client is None or self._http_client.is_closed:
             self._http_client = httpx.AsyncClient(
@@ -371,12 +392,22 @@ class BeakerClient:
             await self._http_client.aclose()
         self._http_client = None
 
-    def _auth_cookies(self) -> dict[str, str]:
-        """Session cookies to send on REST requests (empty when anonymous)."""
-        cookies: dict[str, str] = {}
+    def _auth_headers(self, headers: dict[str, str] | None) -> dict[str, str]:
+        """Merge caller headers with the session-cookie header.
+
+        The ``beaker_auth_token`` is sent as an explicit ``Cookie`` header
+        (only when a session cookie exists — anonymous REST calls, e.g.
+        under the ``bkr`` backend, send none) instead of httpx's
+        per-request ``cookies=`` (deprecated) or the shared client's
+        cookie jar, which would keep replaying a stale token after
+        ``_clear_session`` rotated it away.
+        """
+        merged = dict(headers) if headers else {}
         if self._session_cookie:
-            cookies["beaker_auth_token"] = self._session_cookie
-        return cookies
+            merged.setdefault(
+                "Cookie", f"beaker_auth_token={self._session_cookie}"
+            )
+        return merged
 
     async def _request(
         self,
@@ -391,26 +422,33 @@ class BeakerClient:
     ) -> httpx.Response:
         """Make an HTTP request to the Beaker REST API on the shared client.
 
-        Single consolidation point for GET/POST/PATCH: assembles session
-        cookies, detects login redirects, maps 404/401/403 to typed
-        errors, and honors ``Retry-After`` on HTTP 429 (wait capped at
-        30s, up to 2 retries before raising the mapped error).
+        Single consolidation point for GET/POST/PATCH: assembles the
+        session-cookie header, detects login redirects, maps 404/401/403
+        to typed errors, and honors ``Retry-After`` on HTTP 429 (wait
+        capped at 30s, up to 2 retries before raising the mapped error).
         """
         if ensure_auth:
             await self._ensure_rest_auth()
         url = f"{self.config.url}{path}"
         client = self._get_http_client()
-        cookies = self._auth_cookies()
+        request_headers = self._auth_headers(headers)
 
         for attempt in range(_RATE_LIMIT_MAX_RETRIES + 1):
             try:
+                # Never rely on the shared client's cookie jar: it silently
+                # accumulates Set-Cookie from earlier responses and replays
+                # them (e.g. a stale beaker_auth_token after _clear_session,
+                # while XML-RPC re-auth is pending, or under the bkr backend
+                # where REST calls must stay anonymous). The jar is cleared
+                # before every attempt so only the explicit Cookie header
+                # above ever reaches the wire.
+                client.cookies.clear()
                 response = await client.request(
                     method,
                     url,
                     json=json_body,
-                    headers=headers,
+                    headers=request_headers,
                     params=params,
-                    cookies=cookies,
                     timeout=timeout,
                 )
                 if response.status_code == 429 and attempt < _RATE_LIMIT_MAX_RETRIES:
@@ -426,7 +464,10 @@ class BeakerClient:
                     )
                     await asyncio.sleep(wait)
                     continue
-                if response.url and "login" in str(response.url):
+                # Match the redirect target's PATH, not a substring of the
+                # whole URL — a host named loginnode01.example.com must not
+                # be mistaken for the Beaker login page.
+                if response.url and _is_login_redirect(response.url):
                     raise BeakerAuthenticationError(
                         f"Beaker redirected to login for {path}. "
                         "This endpoint requires authentication."
@@ -681,6 +722,9 @@ class BeakerClient:
             body["recipient"] = {"user_name": recipient}
         if comment:
             body["comment"] = comment
+        # NOTE: this POST is the one non-idempotent REST call that goes
+        # through the 429 retry loop in _request() — if the server applies
+        # the loan and then returns 429, the retry could double-grant it.
         await self.rest_post_json(f"/systems/{quote(fqdn, safe='')}/loans/", body or None)
 
     async def systems_loan_return(self, fqdn: str) -> None:

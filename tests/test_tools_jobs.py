@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastmcp.exceptions import ToolError
@@ -423,3 +423,40 @@ class TestWatchJob:
             result = await watch_job(ctx, job_id="100", poll_interval=0)
         assert "Analysis text here" in result
         assert "No automatic correction" in result
+
+    async def test_max_polls_give_up(self, ctx, mock_client):
+        """A job that never finishes must give up at max_polls with a report."""
+        mock_client.rest_get_json = AsyncMock(return_value={
+            "id": 100, "status": "Running", "result": "New",
+            "whiteboard": "Test", "is_finished": False, "submitted_time": "2026-03-12",
+            "owner": {"user_name": "testuser"}, "recipesets": [],
+        })
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=3)
+        assert "did not finish within 3 polls" in result
+        assert "watch_job again" in result
+        # Exactly max_polls status fetches, then the loop stops.
+        assert mock_client.rest_get_json.await_count == 3
+
+    async def test_progress_reported_across_polls(self, ctx, mock_client):
+        """A bound Progress dependency must receive set_total/increment per poll."""
+        mock_client.rest_get_json = AsyncMock(return_value={
+            "id": 100, "status": "Running", "result": "New",
+            "whiteboard": "Test", "is_finished": False, "submitted_time": "2026-03-12",
+            "owner": {"user_name": "testuser"}, "recipesets": [],
+        })
+        progress = MagicMock()
+        progress._impl = object()  # non-None => "bound", as FastMCP injects
+        progress.set_total = AsyncMock()
+        progress.set_message = AsyncMock()
+        progress.increment = AsyncMock()
+
+        result = await watch_job(
+            ctx, job_id="100", poll_interval=0, max_polls=2, progress=progress,
+        )
+
+        assert "did not finish within 2 polls" in result
+        progress.set_total.assert_awaited_once_with(2)
+        assert progress.increment.await_count == 2
+        assert progress.set_message.await_count == 2
+        messages = [c.args[0] for c in progress.set_message.await_args_list]
+        assert all("poll 1/2" in m or "poll 2/2" in m for m in messages)
