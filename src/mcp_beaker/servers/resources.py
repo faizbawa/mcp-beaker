@@ -185,7 +185,6 @@ use it while loaned. Typical manual flow: loan -> reserve -> work ->
 release -> return_loan.
 
 ### Managing reservations
-  Return early:  run `return2beaker.sh` on the system.
   Extend:        use the extend_watchdog tool or `bkr watchdog-extend`.
 """,
 )
