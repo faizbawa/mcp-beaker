@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
+import pytest
+from fastmcp.exceptions import ToolError
+
 from mcp_beaker.exceptions import BeakerConnectionError
 from mcp_beaker.servers.distros import list_distro_trees, list_os_families
 
@@ -18,13 +21,12 @@ class TestListDistroTrees:
         assert call_args["arch"] == "x86_64"
 
     async def test_no_criteria(self, ctx):
-        result = await list_distro_trees(ctx)
-        assert "Error" in result
-        assert "At least one" in result
+        with pytest.raises(ToolError, match="At least one"):
+            await list_distro_trees(ctx)
 
     async def test_only_limit_not_enough(self, ctx):
-        result = await list_distro_trees(ctx, limit=5)
-        assert "Error" in result
+        with pytest.raises(ToolError, match="At least one"):
+            await list_distro_trees(ctx, limit=5)
 
     async def test_tags_parsed(self, ctx, mock_client):
         await list_distro_trees(ctx, name="RHEL%", tags="STABLE,RELEASED")
@@ -40,8 +42,8 @@ class TestListDistroTrees:
         mock_client.distrotrees_filter = AsyncMock(
             side_effect=BeakerConnectionError("timeout")
         )
-        result = await list_distro_trees(ctx, name="RHEL%")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await list_distro_trees(ctx, name="RHEL%")
 
 
 class TestListOsFamilies:
@@ -66,5 +68,5 @@ class TestListOsFamilies:
 
     async def test_error(self, ctx, mock_client):
         mock_client.distros_get_osmajors = AsyncMock(side_effect=RuntimeError("fail"))
-        result = await list_os_families(ctx)
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await list_os_families(ctx)

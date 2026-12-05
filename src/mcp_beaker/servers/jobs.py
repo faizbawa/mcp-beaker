@@ -7,11 +7,14 @@ import logging
 from typing import Annotated, Any
 
 from fastmcp import Context
+from fastmcp.dependencies import Progress
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from mcp_beaker.exceptions import BeakerError, BeakerNotFoundError
 from mcp_beaker.models.job import JobInfo, LogFileEntry
-from mcp_beaker.servers import beaker_client, mcp
+from mcp_beaker.servers import beaker_client, check_write_allowed, mcp
+from mcp_beaker.servers.helpers import DESTRUCTIVE, READ_ONLY, tool_error
 from mcp_beaker.utils.diagnosis import attempt_auto_fix, diagnose_job
 from mcp_beaker.utils.formatting import (
     FAILURE_RESULTS,
@@ -29,10 +32,6 @@ from mcp_beaker.utils.xml_validation import validate_and_autofill_job_xml
 logger = logging.getLogger("mcp-beaker")
 
 
-def _error(msg: str) -> str:
-    return f"Error: {msg}"
-
-
 # ---------------------------------------------------------------------------
 # Read tools
 # ---------------------------------------------------------------------------
@@ -40,7 +39,8 @@ def _error(msg: str) -> str:
 
 @mcp.tool(
     tags={"beaker", "read", "jobs"},
-    annotations={"title": "List Jobs", "readOnlyHint": True},
+    title="List Jobs",
+    annotations=READ_ONLY,
 )
 async def list_jobs(
     ctx: Context,
@@ -68,7 +68,7 @@ async def list_jobs(
     client = beaker_client(ctx)
     resolved_owner = owner or client.config.owner
     if not resolved_owner:
-        return _error("Could not determine username. Set BEAKER_OWNER or pass owner parameter.")
+        tool_error("Could not determine username. Set BEAKER_OWNER or pass owner parameter.")
 
     filters: dict[str, Any] = {"owner": resolved_owner}
     if limit > 0:
@@ -87,10 +87,10 @@ async def list_jobs(
     try:
         job_ids = await client.jobs_filter(filters)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch jobs via XML-RPC: %s", exc)
-        return _error(f"Failed to fetch jobs: {exc}")
+        tool_error(f"Failed to fetch jobs: {exc}")
 
     if not job_ids:
         return f"No jobs found for owner '{resolved_owner}'."
@@ -124,7 +124,8 @@ async def list_jobs(
 
 @mcp.tool(
     tags={"beaker", "read", "jobs"},
-    annotations={"title": "Get Job Status", "readOnlyHint": True},
+    title="Get Job Status",
+    annotations=READ_ONLY,
 )
 async def get_job_status(
     ctx: Context,
@@ -137,23 +138,24 @@ async def get_job_status(
     """
     numeric_id, err = parse_job_id(job_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         data = await client.rest_get_json(f"/jobs/{numeric_id}")
         return diagnose_job(data)
     except BeakerNotFoundError:
-        return _error(f"Job J:{numeric_id} not found.")
+        tool_error(f"Job J:{numeric_id} not found.")
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch job status for %s: %s", numeric_id, exc)
-        return _error(f"Failed to fetch status for job J:{numeric_id}: {exc}")
+        tool_error(f"Failed to fetch status for job J:{numeric_id}: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "jobs"},
-    annotations={"title": "Get Job Results XML", "readOnlyHint": True},
+    title="Get Job Results XML",
+    annotations=READ_ONLY,
 )
 async def get_job_results_xml(
     ctx: Context,
@@ -176,21 +178,22 @@ async def get_job_results_xml(
     """
     formatted_id, err = parse_task_id(task_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         xml_text = await client.taskactions_to_xml(formatted_id, clone=clone)
         return xml_text
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch results XML for %s: %s", task_id, exc)
-        return _error(f"Failed to fetch results XML for {task_id}: {exc}")
+        tool_error(f"Failed to fetch results XML for {task_id}: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "jobs"},
-    annotations={"title": "Get Job Logs", "readOnlyHint": True},
+    title="Get Job Logs",
+    annotations=READ_ONLY,
 )
 async def get_job_logs(
     ctx: Context,
@@ -209,17 +212,17 @@ async def get_job_logs(
     """
     formatted_id, err = parse_task_id(task_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         files_raw = await client.taskactions_files(formatted_id)
         files = [LogFileEntry.model_validate(f) for f in files_raw]
         return format_job_logs(files, formatted_id)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch logs for %s: %s", task_id, exc)
-        return _error(f"Failed to fetch logs for {task_id}: {exc}")
+        tool_error(f"Failed to fetch logs for {task_id}: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +232,8 @@ async def get_job_logs(
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Submit Job", "readOnlyHint": False},
+    title="Submit Job",
+    annotations=DESTRUCTIVE,
 )
 async def submit_job(
     ctx: Context,
@@ -248,8 +252,9 @@ async def submit_job(
     are auto-filled with sensible defaults. Uses Kerberos auth via
     the bkr CLI if available, otherwise falls back to XML-RPC password auth.
     """
+    check_write_allowed(ctx, "submit_job")
     if not job_xml or not job_xml.strip():
-        return _error("job_xml is required. Provide a valid Beaker job XML string.")
+        tool_error("job_xml is required. Provide a valid Beaker job XML string.")
 
     client = beaker_client(ctx)
     structural_errors, filled_xml, auto_filled, still_missing = validate_and_autofill_job_xml(
@@ -292,7 +297,8 @@ async def submit_job(
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Clone Job", "readOnlyHint": False},
+    title="Clone Job",
+    annotations=DESTRUCTIVE,
 )
 async def clone_job(
     ctx: Context,
@@ -304,16 +310,17 @@ async def clone_job(
     as a new job. Useful for retrying failed jobs or running the
     same test again.
     """
+    check_write_allowed(ctx, "clone_job")
     numeric_id, err = parse_job_id(job_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         xml_text = await client.taskactions_to_xml(f"J:{numeric_id}", clone=True)
     except BeakerError as exc:
-        return _error(f"Failed to fetch clone XML for J:{numeric_id}: {exc}")
+        tool_error(f"Failed to fetch clone XML for J:{numeric_id}: {exc}")
     except Exception as exc:
-        return _error(f"Failed to fetch clone XML: {exc}")
+        tool_error(f"Failed to fetch clone XML: {exc}")
 
     if client._use_bkr:
         return await _submit_via_bkr(client, xml_text)
@@ -322,7 +329,8 @@ async def clone_job(
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Cancel Job", "readOnlyHint": False},
+    title="Cancel Job",
+    annotations=DESTRUCTIVE,
 )
 async def cancel_job(
     ctx: Context,
@@ -340,23 +348,25 @@ async def cancel_job(
     Note: cancelling any part of a job (recipe, recipe set) cancels
     the entire job. The reason is recorded in the job history.
     """
+    check_write_allowed(ctx, "cancel_job")
     formatted_id, err = parse_task_id(task_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         await client.taskactions_stop(formatted_id, reason)
         return f"Successfully cancelled {formatted_id}. Reason: {reason}"
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to cancel %s: %s", task_id, exc)
-        return _error(f"Failed to cancel {task_id}: {exc}")
+        tool_error(f"Failed to cancel {task_id}: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Watch Job", "readOnlyHint": False},
+    title="Watch Job",
+    annotations=READ_ONLY,
 )
 async def watch_job(
     ctx: Context,
@@ -367,29 +377,48 @@ async def watch_job(
     poll_interval: Annotated[
         int, Field(description="Seconds between status polls. Default: 30.")
     ] = 30,
+    max_polls: Annotated[
+        int,
+        Field(
+            description="Maximum status polls per job before giving up, bounding the "
+            "watch to max_polls * poll_interval seconds. Default: 120."
+        ),
+    ] = 120,
+    progress: Progress = Progress(),  # noqa: B008 -- FastMCP dependency injection
 ) -> str:
     """Watch a Beaker job until completion, with failure analysis and auto-retry.
 
-    Polls the job continuously. On success, returns a report. On failure,
-    performs deep analysis (failure reasons, constraints, suggestions)
-    and can auto-generate a corrected XML and resubmit up to max_retries times.
-    Also works on already-finished jobs for post-mortem analysis.
+    Polls the job until it settles (bounded by max_polls). On success,
+    returns a report. On failure, performs deep analysis (failure reasons,
+    constraints, suggestions) and can auto-generate a corrected XML and
+    resubmit up to max_retries times. Progress is reported to clients
+    that request progress notifications. Also works on already-finished
+    jobs for post-mortem analysis.
     """
+    check_write_allowed(ctx, "watch_job")
     numeric_id, err = parse_job_id(job_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     full_report_parts: list[str] = []
     current_id = numeric_id
     retries_used = 0
 
     while True:
-        data, poll_err = await _poll_until_done(client, current_id, poll_interval)
-        if poll_err:
-            full_report_parts.append(poll_err)
+        try:
+            data = await _poll_until_done(client, current_id, poll_interval, max_polls, progress)
+        except ToolError as exc:
+            full_report_parts.append(str(exc))
             break
 
-        assert data is not None  # noqa: S101
+        if data is None:
+            full_report_parts.append(
+                f"\nJob J:{current_id} did not finish within {max_polls} polls "
+                f"({max_polls * poll_interval} seconds at {poll_interval}s interval). "
+                "Call watch_job again to keep watching, or get_job_status to check manually."
+            )
+            break
+
         status = data.get("status", "Unknown")
         result = data.get("result", "Unknown")
 
@@ -436,10 +465,14 @@ async def watch_job(
         retries_used += 1
         full_report_parts.append(f"\n--- Auto-retry {retries_used}/{max_retries} ---")
 
-        if client._use_bkr:
-            submit_result = await _submit_via_bkr(client, corrected_xml)
-        else:
-            submit_result = await _submit_via_xmlrpc(client, corrected_xml)
+        try:
+            if client._use_bkr:
+                submit_result = await _submit_via_bkr(client, corrected_xml)
+            else:
+                submit_result = await _submit_via_xmlrpc(client, corrected_xml)
+        except ToolError as exc:
+            full_report_parts.append(f"\nAuto-retry submission failed: {exc}")
+            break
 
         full_report_parts.append(submit_result)
         new_id = extract_job_id_from_message(submit_result)
@@ -454,7 +487,8 @@ async def watch_job(
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Extend Watchdog", "readOnlyHint": False},
+    title="Extend Watchdog",
+    annotations=DESTRUCTIVE,
 )
 async def extend_watchdog(
     ctx: Context,
@@ -481,10 +515,11 @@ async def extend_watchdog(
     Provide either a task_id directly, or a job_id and the tool will
     find the currently running task for you.
     """
+    check_write_allowed(ctx, "extend_watchdog")
     if seconds <= 0:
-        return _error("seconds must be a positive integer.")
+        tool_error("seconds must be a positive integer.")
     if not task_id and not job_id:
-        return _error(
+        tool_error(
             "Provide either task_id (numeric, e.g. 12345) or "
             "job_id (e.g. 'J:12345'). Use get_job_status to find your job ID."
         )
@@ -495,21 +530,21 @@ async def extend_watchdog(
     if not resolved_task_id and job_id:
         numeric_id, err = parse_job_id(job_id)
         if err:
-            return err
+            tool_error(err)
         try:
             data = await client.rest_get_json(f"/jobs/{numeric_id}")
             job = JobInfo.model_validate(data)
             found = _find_running_task(job)
             if found is None:
-                return _error(
+                tool_error(
                     f"No running/reserved task found in job J:{numeric_id}. "
                     "The job may have already finished."
                 )
             resolved_task_id = int(found)
         except BeakerNotFoundError:
-            return _error(f"Job J:{numeric_id} not found.")
+            tool_error(f"Job J:{numeric_id} not found.")
         except Exception as exc:
-            return _error(f"Failed to look up job J:{numeric_id}: {exc}")
+            tool_error(f"Failed to look up job J:{numeric_id}: {exc}")
 
     try:
         await client.recipes_tasks_extend(resolved_task_id, seconds)
@@ -520,15 +555,16 @@ async def extend_watchdog(
             f"by {seconds} seconds ({hours:.1f} hours)."
         )
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to extend watchdog for T:%s: %s", resolved_task_id, exc)
-        return _error(f"Failed to extend watchdog for T:{resolved_task_id}: {exc}")
+        tool_error(f"Failed to extend watchdog for T:{resolved_task_id}: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "jobs"},
-    annotations={"title": "Set Job Response", "readOnlyHint": False},
+    title="Set Job Response",
+    annotations=DESTRUCTIVE,
 )
 async def set_job_response(
     ctx: Context,
@@ -546,20 +582,21 @@ async def set_job_response(
     Used to acknowledge or waive recipe set results. Setting 'nak'
     is equivalent to waiving the result.
     """
+    check_write_allowed(ctx, "set_job_response")
     if response not in ("ack", "nak"):
-        return _error(f"Invalid response '{response}'. Must be 'ack' or 'nak'.")
+        tool_error(f"Invalid response '{response}'. Must be 'ack' or 'nak'.")
     formatted_id, err = parse_task_id(task_id)
     if err:
-        return err
+        tool_error(err)
     client = beaker_client(ctx)
     try:
         await client.jobs_set_response(formatted_id, response)
         return f"Set response '{response}' on {formatted_id}."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to set response on %s: %s", task_id, exc)
-        return _error(f"Failed to set response on {task_id}: {exc}")
+        tool_error(f"Failed to set response on {task_id}: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -591,10 +628,10 @@ async def _submit_via_bkr(client: Any, job_xml: str) -> str:
             client.config.url, job_id, auth_method="Kerberos (bkr CLI)",
         )
     except RuntimeError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to submit job via bkr: %s", exc)
-        return _error(f"Failed to submit job via bkr: {exc}")
+        tool_error(f"Failed to submit job via bkr: {exc}")
 
 
 async def _submit_via_xmlrpc(client: Any, job_xml: str) -> str:
@@ -606,31 +643,47 @@ async def _submit_via_xmlrpc(client: Any, job_xml: str) -> str:
             auth_method=f"XML-RPC (user={client.config.username})",
         )
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to submit job: %s", exc)
-        return _error(f"Failed to submit job: {exc}")
+        tool_error(f"Failed to submit job: {exc}")
 
 
 async def _poll_until_done(
-    client: Any, numeric_id: str, poll_interval: int
-) -> tuple[dict[str, Any] | None, str | None]:
-    poll_count = 0
-    while True:
-        poll_count += 1
+    client: Any,
+    numeric_id: str,
+    poll_interval: int,
+    max_polls: int,
+    progress: Progress = Progress(),  # noqa: B008 -- FastMCP dependency injection
+) -> dict[str, Any] | None:
+    """Poll a job until it settles.
+
+    Returns the job data when the job is finished or reaches a positive
+    state, or ``None`` when ``max_polls`` is exceeded. Raises ToolError
+    when the job cannot be fetched. Progress is reported per poll cycle
+    when the client requested progress notifications.
+    """
+    max_polls = max(max_polls, 1)
+    # Progress is dependency-injected by FastMCP when invoked through the
+    # server; in direct calls (tests) it stays unbound and reporting no-ops.
+    bound = progress._impl is not None
+    if bound:
+        await progress.set_total(max_polls)
+
+    for poll_count in range(1, max_polls + 1):
         try:
-            data = await client.rest_get_json(f"/jobs/{numeric_id}")
+            data: dict[str, Any] = await client.rest_get_json(f"/jobs/{numeric_id}")
         except BeakerNotFoundError:
-            return None, _error(f"Job J:{numeric_id} not found.")
+            tool_error(f"Job J:{numeric_id} not found.")
         except Exception as exc:
-            return None, _error(f"Failed to fetch job J:{numeric_id}: {exc}")
+            tool_error(f"Failed to fetch job J:{numeric_id}: {exc}")
 
         status = data.get("status", "Unknown")
         result = data.get("result", "Unknown")
         is_finished = data.get("is_finished", False)
 
         if is_finished or status not in RUNNING_STATUSES:
-            return data, None
+            return data
 
         is_positive = result not in FAILURE_RESULTS and status in POSITIVE_SETTLED_STATUSES
         if is_positive:
@@ -640,13 +693,27 @@ async def _poll_until_done(
                 status,
                 result,
             )
-            return data, None
+            return data
 
         logger.info(
-            "Job J:%s still %s -- poll #%d, waiting %ds...",
+            "Job J:%s still %s -- poll #%d/%d, waiting %ds...",
             numeric_id,
             status,
             poll_count,
+            max_polls,
             poll_interval,
         )
+        if bound:
+            await progress.set_message(
+                f"Job J:{numeric_id} still {status} "
+                f"(poll {poll_count}/{max_polls}, {result})"
+            )
+            await progress.increment()
         await asyncio.sleep(poll_interval)
+
+    logger.info(
+        "Job J:%s not finished after %d polls -- giving up.",
+        numeric_id,
+        max_polls,
+    )
+    return None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Annotated
+from urllib.parse import quote
 
 from fastmcp import Context
 from pydantic import Field
@@ -15,7 +16,8 @@ from mcp_beaker.models.system import (
     SystemListItem,
     SystemStatusInfo,
 )
-from mcp_beaker.servers import beaker_client, mcp
+from mcp_beaker.servers import beaker_client, check_write_allowed, mcp
+from mcp_beaker.servers.helpers import DESTRUCTIVE, READ_ONLY, tool_error
 from mcp_beaker.utils.formatting import (
     format_system_arches,
     format_system_details,
@@ -27,6 +29,10 @@ from mcp_beaker.utils.formatting import (
 logger = logging.getLogger("mcp-beaker")
 
 VALID_PRESETS = {"all", "available", "free"}
+
+# Hard cap for list_systems so limit=0 ("give me everything") cannot request
+# the entire lab inventory (previously page_size=10000) in one response.
+MAX_LIST_SYSTEMS = 200
 
 SEARCH_TABLE_MAP: dict[str, str] = {
     "hostname": "System/Name",
@@ -91,10 +97,6 @@ def _build_advancedsearch_params(
     return params
 
 
-def _error(msg: str) -> str:
-    return f"Error: {msg}"
-
-
 def _parse_json_systems(data: dict) -> list[SystemListItem]:
     """Parse the JSON response from ``GET /systems`` into SystemListItem list."""
     systems: list[SystemListItem] = []
@@ -111,7 +113,8 @@ def _parse_json_systems(data: dict) -> list[SystemListItem]:
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "List Systems", "readOnlyHint": True},
+    title="List Systems",
+    annotations=READ_ONLY,
 )
 async def list_systems(
     ctx: Context,
@@ -128,7 +131,10 @@ async def list_systems(
     ] = "",
     limit: Annotated[
         int,
-        Field(description="Maximum number of systems to return. Use 0 for all. Default: 20."),
+        Field(
+            description="Maximum number of systems to return (capped at 200). "
+            "Use 0 for the maximum (200). Default: 20."
+        ),
     ] = 20,
 ) -> str:
     """List Beaker systems matching the filter criteria.
@@ -139,11 +145,11 @@ async def list_systems(
     """
     client = beaker_client(ctx)
     if filter_type not in VALID_PRESETS:
-        return _error(
+        tool_error(
             f"Invalid filter_type '{filter_type}'. "
             f"Must be one of: {', '.join(VALID_PRESETS)}."
         )
-    page_size = str(limit or 10000)
+    page_size = str(min(limit, MAX_LIST_SYSTEMS) if limit > 0 else MAX_LIST_SYSTEMS)
     params: list[tuple[str, str]] = [("page_size", page_size)]
     if filter_type != "all":
         params.append(("preset", filter_type))
@@ -160,15 +166,16 @@ async def list_systems(
         systems = _parse_json_systems(data)
         return format_system_list(systems, filter_type)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to list systems: %s", exc)
-        return _error(f"Failed to list systems: {exc}")
+        tool_error(f"Failed to list systems: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "Search Systems", "readOnlyHint": True},
+    title="Search Systems",
+    annotations=READ_ONLY,
 )
 async def search_systems(
     ctx: Context,
@@ -288,7 +295,7 @@ async def search_systems(
         filters["status"] = status
 
     if not filters:
-        return _error("At least one search filter is required.")
+        tool_error("At least one search filter is required.")
 
     search_params = _build_advancedsearch_params(filters, limit=limit)
 
@@ -307,15 +314,16 @@ async def search_systems(
             lines.append(f"  {idx}. {system.fqdn}")
         return "\n".join(lines)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to search systems: %s", exc)
-        return _error(f"Failed to search systems: {exc}")
+        tool_error(f"Failed to search systems: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "Get System Details", "readOnlyHint": True},
+    title="Get System Details",
+    annotations=READ_ONLY,
 )
 async def get_system_details(
     ctx: Context,
@@ -328,21 +336,22 @@ async def get_system_details(
     """
     client = beaker_client(ctx)
     try:
-        data = await client.rest_get_json(f"/systems/{fqdn}/")
+        data = await client.rest_get_json(f"/systems/{quote(fqdn, safe='')}/")
         info = SystemInfo.model_validate(data)
         return format_system_details(info)
     except BeakerNotFoundError:
-        return _error(f"System '{fqdn}' not found.")
+        tool_error(f"System '{fqdn}' not found.")
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch system details for %s: %s", fqdn, exc)
-        return _error(f"Failed to fetch details for system '{fqdn}': {exc}")
+        tool_error(f"Failed to fetch details for system '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "Get System Status", "readOnlyHint": True},
+    title="Get System Status",
+    annotations=READ_ONLY,
 )
 async def get_system_status(
     ctx: Context,
@@ -360,17 +369,18 @@ async def get_system_status(
         status = SystemStatusInfo.model_validate(data)
         return format_system_status(status, fqdn)
     except BeakerNotFoundError:
-        return _error(f"System '{fqdn}' not found.")
+        tool_error(f"System '{fqdn}' not found.")
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch status for %s: %s", fqdn, exc)
-        return _error(f"Failed to fetch status for system '{fqdn}': {exc}")
+        tool_error(f"Failed to fetch status for system '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "Get System History", "readOnlyHint": True},
+    title="Get System History",
+    annotations=READ_ONLY,
 )
 async def get_system_history(
     ctx: Context,
@@ -400,15 +410,16 @@ async def get_system_history(
         ]
         return format_system_history(entries, fqdn)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch history for %s: %s", fqdn, exc)
-        return _error(f"Failed to fetch history for '{fqdn}': {exc}")
+        tool_error(f"Failed to fetch history for '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "systems"},
-    annotations={"title": "Get System Architectures", "readOnlyHint": True},
+    title="Get System Architectures",
+    annotations=READ_ONLY,
 )
 async def get_system_arches(
     ctx: Context,
@@ -424,10 +435,10 @@ async def get_system_arches(
         arches = await client.systems_get_osmajor_arches(fqdn)
         return format_system_arches(arches, fqdn)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch arches for %s: %s", fqdn, exc)
-        return _error(f"Failed to fetch arches for '{fqdn}': {exc}")
+        tool_error(f"Failed to fetch arches for '{fqdn}': {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -437,7 +448,8 @@ async def get_system_arches(
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Reserve System", "readOnlyHint": False},
+    title="Reserve System",
+    annotations=DESTRUCTIVE,
 )
 async def reserve_system(
     ctx: Context,
@@ -449,20 +461,22 @@ async def reserve_system(
     You must have permission to use the system. After reserving, you
     can provision it at will.
     """
+    check_write_allowed(ctx, "reserve_system")
     client = beaker_client(ctx)
     try:
         await client.systems_reserve(fqdn)
         return f"Successfully reserved system '{fqdn}'."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to reserve %s: %s", fqdn, exc)
-        return _error(f"Failed to reserve '{fqdn}': {exc}")
+        tool_error(f"Failed to reserve '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Release System", "readOnlyHint": False},
+    title="Release System",
+    annotations=DESTRUCTIVE,
 )
 async def release_system(
     ctx: Context,
@@ -472,20 +486,22 @@ async def release_system(
 
     You must be the current user of the system (i.e. you reserved it).
     """
+    check_write_allowed(ctx, "release_system")
     client = beaker_client(ctx)
     try:
         await client.systems_release(fqdn)
         return f"Successfully released system '{fqdn}'."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to release %s: %s", fqdn, exc)
-        return _error(f"Failed to release '{fqdn}': {exc}")
+        tool_error(f"Failed to release '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Power System", "readOnlyHint": False},
+    title="Power System",
+    annotations=DESTRUCTIVE,
 )
 async def power_system(
     ctx: Context,
@@ -501,22 +517,24 @@ async def power_system(
     Power control is not normally permitted when the system is in
     use by someone else. Use force=true to override this safety check.
     """
+    check_write_allowed(ctx, "power_system")
     if action not in ("on", "off", "reboot"):
-        return _error(f"Invalid action '{action}'. Must be 'on', 'off', or 'reboot'.")
+        tool_error(f"Invalid action '{action}'. Must be 'on', 'off', or 'reboot'.")
     client = beaker_client(ctx)
     try:
         await client.systems_power(action, fqdn, force=force)
         return f"Power {action} command sent to '{fqdn}'."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to power %s %s: %s", action, fqdn, exc)
-        return _error(f"Failed to power {action} '{fqdn}': {exc}")
+        tool_error(f"Failed to power {action} '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Loan System", "readOnlyHint": False},
+    title="Loan System",
+    annotations=DESTRUCTIVE,
 )
 async def loan_system(
     ctx: Context,
@@ -537,6 +555,7 @@ async def loan_system(
     the system owner can use it. You must have permission to loan the
     system (typically the owner or an admin).
     """
+    check_write_allowed(ctx, "loan_system")
     client = beaker_client(ctx)
     try:
         await client.systems_loan_grant(
@@ -547,15 +566,16 @@ async def loan_system(
         target = recipient if recipient else "yourself"
         return f"Successfully loaned system '{fqdn}' to {target}."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to loan %s: %s", fqdn, exc)
-        return _error(f"Failed to loan '{fqdn}': {exc}")
+        tool_error(f"Failed to loan '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Return System Loan", "readOnlyHint": False},
+    title="Return System Loan",
+    annotations=DESTRUCTIVE,
 )
 async def return_loan(
     ctx: Context,
@@ -566,20 +586,22 @@ async def return_loan(
     Either the loan recipient or a user with permission to loan the
     system can return it. The system reverts to its normal access policy.
     """
+    check_write_allowed(ctx, "return_loan")
     client = beaker_client(ctx)
     try:
         await client.systems_loan_return(fqdn)
         return f"Successfully returned loan for system '{fqdn}'."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to return loan for %s: %s", fqdn, exc)
-        return _error(f"Failed to return loan for '{fqdn}': {exc}")
+        tool_error(f"Failed to return loan for '{fqdn}': {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "write", "systems"},
-    annotations={"title": "Provision System", "readOnlyHint": False},
+    title="Provision System",
+    annotations=DESTRUCTIVE,
 )
 async def provision_system(
     ctx: Context,
@@ -603,6 +625,7 @@ async def provision_system(
     The system must be in 'Manual' condition and already reserved by you.
     Use list_distro_trees to find the distro_tree_id first.
     """
+    check_write_allowed(ctx, "provision_system")
     client = beaker_client(ctx)
     try:
         await client.systems_provision(
@@ -616,7 +639,7 @@ async def provision_system(
         )
         return f"Provisioning started for '{fqdn}' with distro tree {distro_tree_id}."
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to provision %s: %s", fqdn, exc)
-        return _error(f"Failed to provision '{fqdn}': {exc}")
+        tool_error(f"Failed to provision '{fqdn}': {exc}")

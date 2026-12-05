@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 from xmlrpc.client import DateTime
 
 import httpx
+import pytest
+from fastmcp.exceptions import ToolError
 
 from mcp_beaker.exceptions import BeakerError, BeakerNotFoundError
 from mcp_beaker.servers.systems import (
@@ -69,9 +71,8 @@ class TestListSystems:
         assert "host2.example.com" in result
 
     async def test_invalid_filter(self, ctx):
-        result = await list_systems(ctx, filter_type="bogus")
-        assert "Error" in result
-        assert "Invalid filter_type" in result
+        with pytest.raises(ToolError, match="Invalid filter_type"):
+            await list_systems(ctx, filter_type="bogus")
 
     async def test_preset_free(self, ctx, mock_client):
         mock_client.rest_get = AsyncMock(
@@ -117,8 +118,8 @@ class TestListSystems:
 
     async def test_connection_error(self, ctx, mock_client):
         mock_client.rest_get = AsyncMock(side_effect=BeakerError("conn err"))
-        result = await list_systems(ctx)
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await list_systems(ctx)
 
 
 # ---- _build_advancedsearch_params helper -----------------------------------
@@ -220,21 +221,20 @@ class TestSearchSystems:
         assert "No systems found" in result
 
     async def test_search_no_filters(self, ctx):
-        result = await search_systems(ctx, status="")
-        assert "Error" in result
-        assert "At least one" in result
+        with pytest.raises(ToolError, match="At least one"):
+            await search_systems(ctx, status="")
 
     async def test_search_error(self, ctx, mock_client):
         mock_client.rest_get = AsyncMock(side_effect=BeakerError("timeout"))
-        result = await search_systems(ctx, cpu_vendor="GenuineIntel")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await search_systems(ctx, cpu_vendor="GenuineIntel")
 
     async def test_search_bad_json(self, ctx, mock_client):
         mock_client.rest_get = AsyncMock(
             return_value=httpx.Response(200, text="not json",
                                        headers={"content-type": "text/plain"}))
-        result = await search_systems(ctx, cpu_vendor="GenuineIntel")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await search_systems(ctx, cpu_vendor="GenuineIntel")
 
     async def test_search_memory_range(self, ctx, mock_client):
         mock_client.rest_get = AsyncMock(
@@ -365,13 +365,13 @@ class TestGetSystemDetails:
 
     async def test_not_found(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(side_effect=BeakerNotFoundError("not found"))
-        result = await get_system_details(ctx, fqdn="ghost.example.com")
-        assert "not found" in result.lower()
+        with pytest.raises(ToolError, match="not found"):
+            await get_system_details(ctx, fqdn="ghost.example.com")
 
     async def test_generic_error(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await get_system_details(ctx, fqdn="host")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_system_details(ctx, fqdn="host")
 
 
 # ---- get_system_status -----------------------------------------------------
@@ -414,13 +414,13 @@ class TestGetSystemStatus:
 
     async def test_not_found(self, ctx, mock_client):
         mock_client.systems_status = AsyncMock(side_effect=BeakerNotFoundError("not found"))
-        result = await get_system_status(ctx, fqdn="ghost.example.com")
-        assert "not found" in result.lower()
+        with pytest.raises(ToolError, match="not found"):
+            await get_system_status(ctx, fqdn="ghost.example.com")
 
     async def test_generic_error(self, ctx, mock_client):
         mock_client.systems_status = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await get_system_status(ctx, fqdn="host1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_system_status(ctx, fqdn="host1")
 
 
 # ---- get_system_history ----------------------------------------------------
@@ -459,8 +459,8 @@ class TestGetSystemHistory:
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_history = AsyncMock(side_effect=BeakerError("fail"))
-        result = await get_system_history(ctx, fqdn="h")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_system_history(ctx, fqdn="h")
 
 
 # ---- get_system_arches -----------------------------------------------------
@@ -474,8 +474,8 @@ class TestGetSystemArches:
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_get_osmajor_arches = AsyncMock(side_effect=BeakerError("deny"))
-        result = await get_system_arches(ctx, fqdn="host1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_system_arches(ctx, fqdn="host1")
 
 
 # ---- reserve_system --------------------------------------------------------
@@ -489,9 +489,8 @@ class TestReserveSystem:
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_reserve = AsyncMock(side_effect=BeakerError("already in use"))
-        result = await reserve_system(ctx, fqdn="host1")
-        assert "Error" in result
-        assert "already in use" in result
+        with pytest.raises(ToolError, match="already in use"):
+            await reserve_system(ctx, fqdn="host1")
 
 
 # ---- release_system --------------------------------------------------------
@@ -504,8 +503,8 @@ class TestReleaseSystem:
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_release = AsyncMock(side_effect=BeakerError("not yours"))
-        result = await release_system(ctx, fqdn="host1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await release_system(ctx, fqdn="host1")
 
 
 # ---- power_system ----------------------------------------------------------
@@ -527,14 +526,13 @@ class TestPowerSystem:
         mock_client.systems_power.assert_awaited_with("off", "host1", force=True)
 
     async def test_invalid_action(self, ctx):
-        result = await power_system(ctx, fqdn="host1", action="destroy")
-        assert "Error" in result
-        assert "Invalid action" in result
+        with pytest.raises(ToolError, match="Invalid action"):
+            await power_system(ctx, fqdn="host1", action="destroy")
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_power = AsyncMock(side_effect=BeakerError("denied"))
-        result = await power_system(ctx, fqdn="host1", action="reboot")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await power_system(ctx, fqdn="host1", action="reboot")
 
 
 # ---- provision_system ------------------------------------------------------
@@ -563,8 +561,8 @@ class TestProvisionSystem:
 
     async def test_error(self, ctx, mock_client):
         mock_client.systems_provision = AsyncMock(side_effect=BeakerError("no perms"))
-        result = await provision_system(ctx, fqdn="host1", distro_tree_id=100)
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await provision_system(ctx, fqdn="host1", distro_tree_id=100)
 
 
 # ---- loan_system -----------------------------------------------------------
@@ -609,14 +607,13 @@ class TestLoanSystem:
         mock_client.systems_loan_grant = AsyncMock(
             side_effect=BeakerError("no permission"),
         )
-        result = await loan_system(ctx, fqdn="host1", recipient="jdoe")
-        assert "Error" in result
-        assert "no permission" in result
+        with pytest.raises(ToolError, match="no permission"):
+            await loan_system(ctx, fqdn="host1", recipient="jdoe")
 
     async def test_generic_error(self, ctx, mock_client):
         mock_client.systems_loan_grant = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await loan_system(ctx, fqdn="host1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await loan_system(ctx, fqdn="host1")
 
 
 # ---- return_loan -----------------------------------------------------------
@@ -632,11 +629,10 @@ class TestReturnLoan:
         mock_client.systems_loan_return = AsyncMock(
             side_effect=BeakerError("no active loan"),
         )
-        result = await return_loan(ctx, fqdn="host1")
-        assert "Error" in result
-        assert "no active loan" in result
+        with pytest.raises(ToolError, match="no active loan"):
+            await return_loan(ctx, fqdn="host1")
 
     async def test_generic_error(self, ctx, mock_client):
         mock_client.systems_loan_return = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await return_loan(ctx, fqdn="host1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await return_loan(ctx, fqdn="host1")

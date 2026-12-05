@@ -11,18 +11,16 @@ from pydantic import Field
 from mcp_beaker.exceptions import BeakerError
 from mcp_beaker.models.distro import DistroTreeInfo
 from mcp_beaker.servers import beaker_client, mcp
+from mcp_beaker.servers.helpers import READ_ONLY, tool_error
 from mcp_beaker.utils.formatting import format_distro_trees, format_os_families
 
 logger = logging.getLogger("mcp-beaker")
 
 
-def _error(msg: str) -> str:
-    return f"Error: {msg}"
-
-
 @mcp.tool(
     tags={"beaker", "read", "distros"},
-    annotations={"title": "List Distro Trees", "readOnlyHint": True},
+    title="List Distro Trees",
+    annotations=READ_ONLY,
 )
 async def list_distro_trees(
     ctx: Context,
@@ -63,7 +61,7 @@ async def list_distro_trees(
         filters["limit"] = limit
 
     if not filters or filters.keys() == {"limit"}:
-        return _error("At least one search criterion is required (name, family, arch, or tags).")
+        tool_error("At least one search criterion is required (name, family, arch, or tags).")
 
     desc_parts: list[str] = []
     if name:
@@ -81,15 +79,16 @@ async def list_distro_trees(
         trees = [DistroTreeInfo.model_validate(t) for t in trees_raw]
         return format_distro_trees(trees, filters_desc)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch distro trees: %s", exc)
-        return _error(f"Failed to fetch distro trees: {exc}")
+        tool_error(f"Failed to fetch distro trees: {exc}")
 
 
 @mcp.tool(
     tags={"beaker", "read", "distros"},
-    annotations={"title": "List OS Families", "readOnlyHint": True},
+    title="List OS Families",
+    annotations=READ_ONLY,
 )
 async def list_os_families(
     ctx: Context,
@@ -109,7 +108,7 @@ async def list_os_families(
         families = await client.distros_get_osmajors(tag_list)
         return format_os_families(families)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to fetch OS families: %s", exc)
-        return _error(f"Failed to fetch OS families: {exc}")
+        tool_error(f"Failed to fetch OS families: {exc}")

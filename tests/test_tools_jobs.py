@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from fastmcp.exceptions import ToolError
+
 from mcp_beaker.config import BeakerConfig
 from mcp_beaker.exceptions import BeakerError, BeakerNotFoundError
 from mcp_beaker.servers.jobs import (
@@ -51,9 +54,8 @@ class TestListJobs:
             ssl_verify=False,
         )
         mock_client.config = no_owner_cfg
-        result = await list_jobs(ctx)
-        assert "Error" in result
-        assert "Could not determine username" in result
+        with pytest.raises(ToolError, match="Could not determine username"):
+            await list_jobs(ctx)
 
     async def test_filter_params(self, ctx, mock_client):
         await list_jobs(
@@ -86,8 +88,8 @@ class TestListJobs:
 
     async def test_jobs_filter_error(self, ctx, mock_client):
         mock_client.jobs_filter = AsyncMock(side_effect=BeakerError("fail"))
-        result = await list_jobs(ctx, owner="testuser")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await list_jobs(ctx, owner="testuser")
 
 
 # ---------------------------------------------------------------------------
@@ -105,24 +107,22 @@ class TestGetJobStatus:
         assert "100" in result
 
     async def test_invalid_id(self, ctx):
-        result = await get_job_status(ctx, job_id="abc")
-        assert "Error" in result
-        assert "Invalid job ID" in result
+        with pytest.raises(ToolError, match="Invalid job ID"):
+            await get_job_status(ctx, job_id="abc")
 
     async def test_empty_id(self, ctx):
-        result = await get_job_status(ctx, job_id="")
-        assert "Error" in result
-        assert "required" in result
+        with pytest.raises(ToolError, match="required"):
+            await get_job_status(ctx, job_id="")
 
     async def test_not_found(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(side_effect=BeakerNotFoundError("nope"))
-        result = await get_job_status(ctx, job_id="J:999")
-        assert "not found" in result.lower()
+        with pytest.raises(ToolError, match="not found"):
+            await get_job_status(ctx, job_id="J:999")
 
     async def test_generic_error(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(side_effect=RuntimeError("crash"))
-        result = await get_job_status(ctx, job_id="J:100")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_job_status(ctx, job_id="J:100")
 
 
 # ---------------------------------------------------------------------------
@@ -149,13 +149,13 @@ class TestGetJobResultsXml:
         mock_client.taskactions_to_xml.assert_awaited_with("T:99999", clone=False)
 
     async def test_invalid_id(self, ctx):
-        result = await get_job_results_xml(ctx, task_id="bogus")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid task ID"):
+            await get_job_results_xml(ctx, task_id="bogus")
 
     async def test_error(self, ctx, mock_client):
         mock_client.taskactions_to_xml = AsyncMock(side_effect=BeakerError("fail"))
-        result = await get_job_results_xml(ctx, task_id="J:1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_job_results_xml(ctx, task_id="J:1")
 
 
 # ---------------------------------------------------------------------------
@@ -175,13 +175,13 @@ class TestGetJobLogs:
         assert "No log files" in result
 
     async def test_invalid_id(self, ctx):
-        result = await get_job_logs(ctx, task_id="xyz")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid task ID"):
+            await get_job_logs(ctx, task_id="xyz")
 
     async def test_error(self, ctx, mock_client):
         mock_client.taskactions_files = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await get_job_logs(ctx, task_id="J:1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await get_job_logs(ctx, task_id="J:1")
 
 
 # ---------------------------------------------------------------------------
@@ -191,12 +191,12 @@ class TestGetJobLogs:
 
 class TestSubmitJob:
     async def test_empty_xml(self, ctx):
-        result = await submit_job(ctx, job_xml="")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="job_xml is required"):
+            await submit_job(ctx, job_xml="")
 
     async def test_whitespace_xml(self, ctx):
-        result = await submit_job(ctx, job_xml="   ")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="job_xml is required"):
+            await submit_job(ctx, job_xml="   ")
 
     async def test_structural_errors(self, ctx):
         result = await submit_job(ctx, job_xml="<job></job>")
@@ -257,13 +257,13 @@ class TestCloneJob:
         assert "submitted" in result.lower() or "J:" in result
 
     async def test_invalid_id(self, ctx):
-        result = await clone_job(ctx, job_id="abc")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid job ID"):
+            await clone_job(ctx, job_id="abc")
 
     async def test_xml_fetch_error(self, ctx, mock_client):
         mock_client.taskactions_to_xml = AsyncMock(side_effect=BeakerError("gone"))
-        result = await clone_job(ctx, job_id="J:100")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await clone_job(ctx, job_id="J:100")
 
 
 # ---------------------------------------------------------------------------
@@ -283,13 +283,13 @@ class TestCancelJob:
         mock_client.taskactions_stop.assert_awaited_with("RS:4321", "No longer needed")
 
     async def test_invalid_id(self, ctx):
-        result = await cancel_job(ctx, task_id="bogus")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid task ID"):
+            await cancel_job(ctx, task_id="bogus")
 
     async def test_error(self, ctx, mock_client):
         mock_client.taskactions_stop = AsyncMock(side_effect=BeakerError("denied"))
-        result = await cancel_job(ctx, task_id="J:1")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await cancel_job(ctx, task_id="J:1")
 
 
 # ---------------------------------------------------------------------------
@@ -306,23 +306,21 @@ class TestExtendWatchdog:
         mock_client.recipes_tasks_extend.assert_awaited_with(99999, 3600)
 
     async def test_zero_seconds(self, ctx):
-        result = await extend_watchdog(ctx, task_id=1, seconds=0)
-        assert "Error" in result
-        assert "positive" in result
+        with pytest.raises(ToolError, match="positive"):
+            await extend_watchdog(ctx, task_id=1, seconds=0)
 
     async def test_negative_seconds(self, ctx):
-        result = await extend_watchdog(ctx, task_id=1, seconds=-10)
-        assert "Error" in result
+        with pytest.raises(ToolError, match="positive"):
+            await extend_watchdog(ctx, task_id=1, seconds=-10)
 
     async def test_error(self, ctx, mock_client):
         mock_client.recipes_tasks_extend = AsyncMock(side_effect=BeakerError("nope"))
-        result = await extend_watchdog(ctx, task_id=1, seconds=100)
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await extend_watchdog(ctx, task_id=1, seconds=100)
 
     async def test_no_task_or_job(self, ctx):
-        result = await extend_watchdog(ctx, seconds=3600)
-        assert "Error" in result
-        assert "task_id" in result or "job_id" in result
+        with pytest.raises(ToolError, match="task_id"):
+            await extend_watchdog(ctx, seconds=3600)
 
     async def test_via_job_id(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(return_value={
@@ -351,9 +349,8 @@ class TestExtendWatchdog:
                 ], "logs": []},
             ]}],
         })
-        result = await extend_watchdog(ctx, seconds=3600, job_id="J:12345")
-        assert "Error" in result
-        assert "No running" in result
+        with pytest.raises(ToolError, match="No running"):
+            await extend_watchdog(ctx, seconds=3600, job_id="J:12345")
 
 
 # ---------------------------------------------------------------------------
@@ -372,18 +369,17 @@ class TestSetJobResponse:
         assert "nak" in result
 
     async def test_invalid_response(self, ctx):
-        result = await set_job_response(ctx, task_id="J:100", response="maybe")
-        assert "Error" in result
-        assert "Invalid response" in result
+        with pytest.raises(ToolError, match="Invalid response"):
+            await set_job_response(ctx, task_id="J:100", response="maybe")
 
     async def test_invalid_id(self, ctx):
-        result = await set_job_response(ctx, task_id="xyz", response="ack")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid task ID"):
+            await set_job_response(ctx, task_id="xyz", response="ack")
 
     async def test_error(self, ctx, mock_client):
         mock_client.jobs_set_response = AsyncMock(side_effect=BeakerError("denied"))
-        result = await set_job_response(ctx, task_id="J:1", response="ack")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await set_job_response(ctx, task_id="J:1", response="ack")
 
 
 # ---------------------------------------------------------------------------
@@ -409,8 +405,8 @@ class TestWatchJob:
         assert "not found" in result.lower()
 
     async def test_invalid_id(self, ctx):
-        result = await watch_job(ctx, job_id="xyz")
-        assert "Error" in result
+        with pytest.raises(ToolError, match="Invalid job ID"):
+            await watch_job(ctx, job_id="xyz")
 
     async def test_failed_job_no_auto_fix(self, ctx, mock_client):
         """Failed job with no corrected XML should stop."""

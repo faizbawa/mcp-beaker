@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
+import pytest
+from fastmcp.exceptions import ToolError
+
 from mcp_beaker.exceptions import BeakerAuthenticationError
 from mcp_beaker.servers.general import list_lab_controllers, whoami
 
@@ -17,15 +20,13 @@ class TestWhoami:
 
     async def test_auth_error(self, ctx, mock_client):
         mock_client.whoami = AsyncMock(side_effect=BeakerAuthenticationError("bad creds"))
-        result = await whoami(ctx)
-        assert "Error" in result
-        assert "bad creds" in result
+        with pytest.raises(ToolError, match="bad creds"):
+            await whoami(ctx)
 
     async def test_unexpected_error(self, ctx, mock_client):
         mock_client.whoami = AsyncMock(side_effect=RuntimeError("boom"))
-        result = await whoami(ctx)
-        assert "Error" in result
-        assert "boom" in result
+        with pytest.raises(ToolError, match="boom"):
+            await whoami(ctx)
 
 
 class TestListLabControllers:
@@ -42,5 +43,5 @@ class TestListLabControllers:
 
     async def test_error(self, ctx, mock_client):
         mock_client.lab_controllers = AsyncMock(side_effect=RuntimeError("timeout"))
-        result = await list_lab_controllers(ctx)
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await list_lab_controllers(ctx)

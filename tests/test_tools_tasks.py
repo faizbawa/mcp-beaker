@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
+import pytest
+from fastmcp.exceptions import ToolError
+
 from mcp_beaker.exceptions import BeakerXMLRPCError
 from mcp_beaker.servers.tasks import search_tasks
 
@@ -15,9 +18,8 @@ class TestSearchTasks:
         mock_client.tasks_filter.assert_awaited_once()
 
     async def test_no_filters(self, ctx):
-        result = await search_tasks(ctx)
-        assert "Error" in result
-        assert "At least one" in result
+        with pytest.raises(ToolError, match="At least one"):
+            await search_tasks(ctx)
 
     async def test_packages_parsed(self, ctx, mock_client):
         await search_tasks(ctx, packages="kernel, glibc")
@@ -38,10 +40,27 @@ class TestSearchTasks:
         mock_client.tasks_filter = AsyncMock(
             side_effect=BeakerXMLRPCError(1, "xmlrpc fault")
         )
-        result = await search_tasks(ctx, osmajor="Foo")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await search_tasks(ctx, osmajor="Foo")
 
     async def test_unexpected_error(self, ctx, mock_client):
         mock_client.tasks_filter = AsyncMock(side_effect=ValueError("bad value"))
-        result = await search_tasks(ctx, distro_name="RHEL")
-        assert "Error" in result
+        with pytest.raises(ToolError):
+            await search_tasks(ctx, distro_name="RHEL")
+
+
+class TestSearchTasksLimit:
+    async def test_default_limit(self, ctx, mock_client):
+        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10")
+        call_args = mock_client.tasks_filter.call_args[0][0]
+        assert call_args["limit"] == 50
+
+    async def test_limit_clamped_to_max(self, ctx, mock_client):
+        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=100000)
+        call_args = mock_client.tasks_filter.call_args[0][0]
+        assert call_args["limit"] == 500
+
+    async def test_limit_minimum_one(self, ctx, mock_client):
+        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=0)
+        call_args = mock_client.tasks_filter.call_args[0][0]
+        assert call_args["limit"] == 1

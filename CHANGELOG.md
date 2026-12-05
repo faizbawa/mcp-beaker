@@ -10,8 +10,37 @@ All notable changes to this project will be documented in this file.
   so Claude Desktop / Cursor / Claude Code connections keep working unchanged.
 - Python floor unchanged: still `>=3.11`. No application code changes were
   required for the upgrade.
+- Tools now raise `ToolError` instead of returning `"Error: ..."` strings, so
+  clients see `isError=true` with a clean message (never a raw traceback).
+  The per-module `_error()` helpers were replaced by one shared helper in
+  `mcp_beaker.servers.helpers`.
+- Every tool now declares all four MCP annotation hints (readOnlyHint,
+  destructiveHint, idempotentHint, openWorldHint) via shared presets
+  (`READ_ONLY` / `DESTRUCTIVE` / etc.) — the MCP spec defaults
+  destructiveHint=true when a hint is absent. Read tools are `READ_ONLY`;
+  mutating tools are `DESTRUCTIVE`; `watch_job` is annotated `READ_ONLY`
+  (observing) but remains write-gated because its auto-retry resubmits jobs.
+- `search_tasks` takes a `limit` parameter (default 50, hard max 500).
+- `list_systems` caps results at 200 (previously `limit=0` requested
+  page_size=10000).
 
 ### Fixed
+- **Security: the `--read-only` / `--enabled-tools` CLI flags were no-ops.**
+  The flags wrote `BEAKER_READ_ONLY` / `BEAKER_ENABLED_TOOLS` env vars that
+  nothing read. The lifespan now loads them into `ServerSettings`
+  (`ServerSettings.from_env()`) and every mutating tool calls
+  `check_write_allowed()` first, raising `ToolError` when blocked:
+  `reserve_system`, `release_system`, `power_system`, `loan_system`,
+  `return_loan`, `provision_system`, `submit_job`, `clone_job`, `cancel_job`,
+  `watch_job`, `extend_watchdog`, `set_job_response`. Read tools are never
+  blocked by the allowlist.
+- **Security: `fqdn` was interpolated unquoted into REST URL paths**,
+  allowing path injection. `fqdn` is now `urllib.parse.quote(fqdn, safe='')`-escaped
+  in `client.py` loan grant/return/status calls and `get_system_details`.
+- `watch_job` no longer polls forever: a `max_polls` parameter (default 120,
+  bounding the watch to `max_polls * poll_interval` seconds) stops the loop
+  with a clear message, and per-poll progress is reported to clients that
+  request progress notifications via the injected `Progress` dependency.
 - Re-authenticate once when XML-RPC returns `IdentityFailure` / `403 Anonymous`
   after a stale `beaker_auth_token`. Beaker cookies expire after 6 hours and
   the client previously kept `_authenticated=True`, so `whoami` / `submit_job`

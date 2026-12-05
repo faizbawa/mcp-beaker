@@ -10,18 +10,20 @@ from pydantic import Field
 
 from mcp_beaker.exceptions import BeakerError
 from mcp_beaker.servers import beaker_client, mcp
+from mcp_beaker.servers.helpers import READ_ONLY, tool_error
 from mcp_beaker.utils.formatting import format_tasks
 
 logger = logging.getLogger("mcp-beaker")
 
-
-def _error(msg: str) -> str:
-    return f"Error: {msg}"
+# Hard cap on results returned by search_tasks so a broad filter cannot pull
+# the entire Beaker task library into one tool response.
+MAX_TASK_RESULTS = 500
 
 
 @mcp.tool(
     tags={"beaker", "read", "tasks"},
-    annotations={"title": "Search Tasks", "readOnlyHint": True},
+    title="Search Tasks",
+    annotations=READ_ONLY,
 )
 async def search_tasks(
     ctx: Context,
@@ -38,6 +40,10 @@ async def search_tasks(
         str,
         Field(description="Comma-separated task types to include."),
     ] = "",
+    limit: Annotated[
+        int,
+        Field(description="Maximum number of tasks to return (1-500). Default: 50."),
+    ] = 50,
 ) -> str:
     """Search the Beaker task library for available test tasks.
 
@@ -56,13 +62,15 @@ async def search_tasks(
         filters["types"] = [t.strip() for t in types.split(",") if t.strip()]
 
     if not filters:
-        return _error("At least one filter is required (osmajor, distro_name, packages, or types).")
+        tool_error("At least one filter is required (osmajor, distro_name, packages, or types).")
+
+    filters["limit"] = min(max(limit, 1), MAX_TASK_RESULTS)
 
     try:
         tasks_raw = await client.tasks_filter(filters)
         return format_tasks(tasks_raw)
     except BeakerError as exc:
-        return _error(str(exc))
+        tool_error(str(exc))
     except Exception as exc:
         logger.error("Failed to search tasks: %s", exc)
-        return _error(f"Failed to search tasks: {exc}")
+        tool_error(f"Failed to search tasks: {exc}")

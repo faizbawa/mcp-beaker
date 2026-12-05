@@ -88,3 +88,17 @@ class ServerSettings:
     read_only: bool = False
     enabled_tools: list[str] = field(default_factory=list)
     verbose: int = 0
+
+    @classmethod
+    def from_env(cls) -> ServerSettings:
+        """Load server settings from BEAKER_READ_ONLY / BEAKER_ENABLED_TOOLS.
+
+        The CLI entrypoint writes these env vars from its --read-only and
+        --enabled-tools flags, so reading them here wires the flags through
+        to the tools.
+        """
+        read_only_val = os.environ.get("BEAKER_READ_ONLY", "").lower()
+        read_only = read_only_val in ("true", "1", "yes")
+        enabled_tools_str = os.environ.get("BEAKER_ENABLED_TOOLS", "")
+        enabled_tools = [t.strip() for t in enabled_tools_str.split(",") if t.strip()]
+        return cls(read_only=read_only, enabled_tools=enabled_tools)

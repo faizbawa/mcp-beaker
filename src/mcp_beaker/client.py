@@ -15,7 +15,7 @@ import logging
 import ssl
 import xmlrpc.client
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -621,7 +621,7 @@ class BeakerClient:
             body["recipient"] = {"user_name": recipient}
         if comment:
             body["comment"] = comment
-        await self.rest_post_json(f"/systems/{fqdn}/loans/", body or None)
+        await self.rest_post_json(f"/systems/{quote(fqdn, safe='')}/loans/", body or None)
 
     async def systems_loan_return(self, fqdn: str) -> None:
         """Return the current loan on a system.
@@ -633,7 +633,7 @@ class BeakerClient:
             await bkr_cli.bkr_loan_return(fqdn)
             return
         await self.rest_patch_json(
-            f"/systems/{fqdn}/loans/+current",
+            f"/systems/{quote(fqdn, safe='')}/loans/+current",
             {"finish": "now"},
         )
 
@@ -642,7 +642,7 @@ class BeakerClient:
 
         Calls ``GET /systems/<fqdn>/status`` on the Beaker REST API.
         """
-        return await self.rest_get_json(f"/systems/{fqdn}/status")
+        return await self.rest_get_json(f"/systems/{quote(fqdn, safe='')}/status")
 
     async def systems_history(
         self, fqdn: str, since: str | None = None,

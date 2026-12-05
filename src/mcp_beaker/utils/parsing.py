@@ -10,12 +10,10 @@ def parse_job_id(job_id: str) -> tuple[str, str | None]:
     Returns ``(numeric_id, error_or_none)``.
     """
     if not job_id or not job_id.strip():
-        return "", "Error: job_id is required."
+        return "", "job_id is required."
     numeric_id = job_id.strip().replace("J:", "")
     if not numeric_id.isdigit():
-        return "", (
-            f"Error: Invalid job ID '{job_id}'. Expected a numeric ID like 12345 or J:12345."
-        )
+        return "", (f"Invalid job ID '{job_id}'. Expected a numeric ID like 12345 or J:12345.")
     return numeric_id, None
 
 
@@ -27,15 +25,14 @@ def parse_task_id(task_id: str) -> tuple[str, str | None]:
     includes the ``T:`` prefix.
     """
     if not task_id or not task_id.strip():
-        return "", "Error: task_id is required."
+        return "", "task_id is required."
     cleaned = task_id.strip()
     if cleaned.startswith(("T:", "R:", "RS:", "J:")):
         return cleaned, None
     if cleaned.isdigit():
         return f"T:{cleaned}", None
     return "", (
-        f"Error: Invalid task ID '{task_id}'. "
-        "Expected format like T:99999, R:12345, RS:4321, or J:12345."
+        f"Invalid task ID '{task_id}'. Expected format like T:99999, R:12345, RS:4321, or J:12345."
     )
 
 
