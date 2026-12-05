@@ -91,15 +91,24 @@ async def beaker_lifespan(server: FastMCP) -> AsyncIterator[LifespanContext]:
 def beaker_client(ctx) -> BeakerClient:  # noqa: ANN001
     """Retrieve the BeakerClient from the lifespan context.
 
-    This is the DI helper every tool calls:
-    ``ctx.request_context.lifespan_context.client``.
+    This is the DI helper every tool calls. Works in BOTH execution modes:
+    foreground requests (``ctx.request_context.lifespan_context.client``)
+    and background task workers, where ``ctx.request_context`` is None (no
+    wire request exists) and the server-cached lifespan result is read via
+    the ``ctx.lifespan_context`` property instead.
     """
-    return ctx.request_context.lifespan_context.client
+    rc = getattr(ctx, 'request_context', None)
+    if rc is not None:
+        return rc.lifespan_context.client
+    return ctx.lifespan_context.client
 
 
 def beaker_settings(ctx: object) -> ServerSettings:
-    """Retrieve the ServerSettings from the lifespan context."""
-    return ctx.request_context.lifespan_context.settings  # type: ignore[attr-defined]
+    """Retrieve the ServerSettings from the lifespan context (both modes)."""
+    rc = getattr(ctx, 'request_context', None)
+    if rc is not None:
+        return rc.lifespan_context.settings  # type: ignore[attr-defined]
+    return ctx.lifespan_context.settings  # type: ignore[attr-defined]
 
 
 def check_write_allowed(ctx: object, tool_name: str) -> None:

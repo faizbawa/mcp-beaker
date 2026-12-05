@@ -14,6 +14,7 @@ import http.client
 import logging
 import math
 import ssl
+import threading
 import xmlrpc.client
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -152,17 +153,25 @@ class BeakerClient:
         self._authenticated = False
         self._session_cookie: str | None = None
         self._http_client: httpx.AsyncClient | None = None
+        # http.client-based XML-RPC transports are NOT thread-safe: concurrent
+        # tool calls (each dispatched via asyncio.to_thread) interleaving on
+        # one shared proxy corrupt the connection state (observed live as
+        # "Idle" / "Request-sent" errors under parallel calls). This lock
+        # serializes XML-RPC transactions and proxy replacement. It is only
+        # ever held inside worker threads -- never across an await.
+        self._xmlrpc_lock = threading.Lock()
 
     # -- XML-RPC ------------------------------------------------------------
 
     def _new_proxy(self) -> xmlrpc.client.ServerProxy:
         """Create a fresh XML-RPC proxy (new TCP connection)."""
-        self._cookie_transport = CookieTransport(ssl_context=self._ssl_context)
-        proxy = xmlrpc.client.ServerProxy(
-            self.config.rpc_url, transport=self._cookie_transport,
-        )
-        self._proxy = proxy
-        return proxy
+        with self._xmlrpc_lock:
+            self._cookie_transport = CookieTransport(ssl_context=self._ssl_context)
+            proxy = xmlrpc.client.ServerProxy(
+                self.config.rpc_url, transport=self._cookie_transport,
+            )
+            self._proxy = proxy
+            return proxy
 
     def _get_proxy(self) -> xmlrpc.client.ServerProxy:
         if self._proxy is None:
@@ -297,10 +306,13 @@ class BeakerClient:
         proxy = self._get_proxy()
 
         def _call(p: xmlrpc.client.ServerProxy) -> Any:
-            obj: Any = p
-            for part in method.split("."):
-                obj = getattr(obj, part)
-            return obj(*args)
+            # Serialized: the shared proxy's http.client connection cannot
+            # carry two transactions at once (see _xmlrpc_lock note above).
+            with self._xmlrpc_lock:
+                obj: Any = p
+                for part in method.split("."):
+                    obj = getattr(obj, part)
+                return obj(*args)
 
         try:
             return await asyncio.to_thread(_call, proxy)
@@ -733,7 +745,9 @@ class BeakerClient:
     ) -> list[dict[str, Any]]:
         args: list[Any] = [fqdn]
         if since is not None:
-            args.append(since)
+            # Beaker's systems.history requires an xmlrpc DateTime, not a bare
+            # string (a raw string raises "'since' must be an XML-RPC datetime").
+            args.append(xmlrpc.client.DateTime(since))
         return await self.call_xmlrpc("systems.history", *args)
 
     async def systems_get_osmajor_arches(

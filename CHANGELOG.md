@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [0.8.0] - Unreleased
 
+### Fixed (live validation)
+
+- **Task-mode tools crashed on lifespan access** — `beaker_client`/`beaker_settings` read `ctx.request_context.lifespan_context`, which is `None` inside a background task worker (no wire request). They now fall back to the server-cached lifespan result via the `ctx.lifespan_context` property. Found by the first live task-mode `reserve_system` call.
+- **`search_tasks` limit was ignored** — Beaker's `tasks.filter` XML-RPC method has no server-side limit (an unknown `limit` filter key is silently ignored), so a broad `osmajor` query returned the entire task library (24,372 tasks, riding the ~200KB byte cap). The limit is now applied client-side after fetching; the filters dict no longer carries a bogus key.
+- **`get_system_history` `since` parameter raised an XML-RPC fault** — the string was passed unmarshaled; it is now converted to `xmlrpc.client.DateTime` as Beaker requires.
+- **Concurrent XML-RPC calls corrupted the shared transport** — http.client-based transports are not thread-safe; parallel tool calls (each dispatched via `to_thread`) interleaved on one connection, surfacing as "Idle"/"Request-sent" connection errors (observed independently by two live-test agents). XML-RPC transactions and proxy replacement are now serialized by a lock held only inside worker threads.
+
 ### Added
 - Optional `[tasks]` extra (MCP Tasks extension,
   `io.modelcontextprotocol/tasks`): `watch_job` and `reserve_system` are

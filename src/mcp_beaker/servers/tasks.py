@@ -64,10 +64,21 @@ async def search_tasks(
     if not filters:
         tool_error("At least one filter is required (osmajor, distro_name, packages, or types).")
 
-    filters["limit"] = min(max(limit, 1), MAX_TASK_RESULTS)
+    # NOTE: Beaker's tasks.filter XML-RPC method has no server-side limit
+    # parameter (an unknown 'limit' filter key is silently ignored), so the
+    # limit is applied client-side after fetching. Verified live: without
+    # this, a broad osmajor query returns the entire task library.
+    clamped = min(max(limit, 1), MAX_TASK_RESULTS)
 
     try:
         tasks_raw = await client.tasks_filter(filters)
+        if len(tasks_raw) > clamped:
+            logger.info(
+                "search_tasks: %d matches, returning first %d (narrow the filters for more)",
+                len(tasks_raw),
+                clamped,
+            )
+            tasks_raw = tasks_raw[:clamped]
         return format_tasks(tasks_raw)
     except BeakerError as exc:
         tool_error(str(exc))

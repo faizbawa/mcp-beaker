@@ -50,17 +50,33 @@ class TestSearchTasks:
 
 
 class TestSearchTasksLimit:
+    """The limit is applied CLIENT-SIDE: Beaker's tasks.filter has no
+    server-side limit (an unknown 'limit' filter key is ignored), so the
+    raw results are sliced after fetching. Verified live."""
+
+    @staticmethod
+    def _many_tasks(n):
+        return [{"id": i, "name": f"/task/{i}", "arches": []} for i in range(n)]
+
     async def test_default_limit(self, ctx, mock_client):
-        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10")
+        mock_client.tasks_filter.return_value = self._many_tasks(300)
+        result = await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10")
+        # filters must NOT carry a bogus 'limit' key into the XML-RPC call
         call_args = mock_client.tasks_filter.call_args[0][0]
-        assert call_args["limit"] == 50
+        assert "limit" not in call_args
+        assert result.count("/task/") == 50
 
     async def test_limit_clamped_to_max(self, ctx, mock_client):
-        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=100000)
-        call_args = mock_client.tasks_filter.call_args[0][0]
-        assert call_args["limit"] == 500
+        mock_client.tasks_filter.return_value = self._many_tasks(1000)
+        result = await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=100000)
+        assert result.count("/task/") == 500
 
     async def test_limit_minimum_one(self, ctx, mock_client):
-        await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=0)
-        call_args = mock_client.tasks_filter.call_args[0][0]
-        assert call_args["limit"] == 1
+        mock_client.tasks_filter.return_value = self._many_tasks(10)
+        result = await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=0)
+        assert result.count("/task/") == 1
+
+    async def test_fewer_results_than_limit_untouched(self, ctx, mock_client):
+        mock_client.tasks_filter.return_value = self._many_tasks(3)
+        result = await search_tasks(ctx, osmajor="RedHatEnterpriseLinux10", limit=50)
+        assert result.count("/task/") == 3

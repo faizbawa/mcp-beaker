@@ -193,3 +193,29 @@ class TestLifespanWiring:
 
         assert pooled.is_closed
         assert lifespan_ctx.client._http_client is None
+
+
+class TestWorkerContextAccess:
+    """Task-mode tools run without a wire request: ctx.request_context is
+    None and lifespan state must come from the server-cached result."""
+
+    def test_beaker_client_worker_path(self, mock_client, beaker_config):
+        from mcp_beaker.servers import LifespanContext, beaker_client
+
+        lifespan = LifespanContext(
+            client=mock_client, config=beaker_config, settings=ServerSettings()
+        )
+        ctx = MagicMock()
+        ctx.request_context = None
+        ctx.lifespan_context = lifespan  # what Context.lifespan_context yields in a worker
+        assert beaker_client(ctx) is mock_client
+
+    def test_beaker_client_foreground_path_unchanged(self, mock_client, beaker_config):
+        from mcp_beaker.servers import LifespanContext, beaker_client
+
+        lifespan = LifespanContext(
+            client=mock_client, config=beaker_config, settings=ServerSettings()
+        )
+        ctx = MagicMock()
+        ctx.request_context.lifespan_context = lifespan
+        assert beaker_client(ctx) is mock_client
