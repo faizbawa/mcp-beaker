@@ -32,16 +32,44 @@ distros, and test jobs.
    `diagnose_beaker_job` prompts for ready-made templates).
 3. `watch_job` to wait for completion — pass `max_polls` so it cannot
    poll forever; progress updates flow to clients that request them.
+   Correctable failures end the watch with a suggested fix (nothing is
+   resubmitted unless you pass `auto_retry=True`, and each retry still
+   asks for confirmation).
 4. `get_job_logs` for log URLs and `get_job_results_xml` for the
    results XML when diagnosing failures; `cancel_job` / `clone_job` /
    `set_job_response` to manage the job afterwards.
 
-## Reservations
-- `reserve_system` (FQDN) -> `provision_system` (distro tree ID) ->
-  work on the host -> `release_system`. `loan_system` / `return_loan`
-  take a system out of the automated pool without provisioning.
-- `power_system` and `extend_watchdog` operate on systems/recipes you
-  already hold.
+## Reservations and system condition
+The **condition** field governs scheduler eligibility, not reservation
+rights: **Automated** = the scheduler may run jobs against the system
+(the default pool state); **Manual** = deliberately excluded from
+scheduling so a person can work on it job-free.
+
+Ways to hold a machine:
+- **Job-based (Automated systems — the usual path)**: submit a job with
+  `/distribution/install` + `/distribution/reservesys` and let the
+  scheduler auto-pick a matching free system. The recipe holds the
+  machine for RESERVETIME (default 356400s = 99h).
+- **Manual reservation**: `reserve_system` requires condition=Manual
+  (upstream docs); on this Beaker instance an Automated system can also
+  be manually reserved if you **loan it first** — the error says so.
+- **Loan** (`loan_system`) is a temporary permission grant, not a
+  reservation: the recipient may reserve/provision/schedule even without
+  normal access, and only recipient + owner may use the system while
+  loaned. Reservation claims a machine you can already use; a loan
+  grants the right. Typical flow: loan -> reserve -> work -> release ->
+  `return_loan`.
+
+**A reservesys job stays Running while it holds the machine — that IS
+the success state.** The job only reaches Finished when the reservation
+is released or expires, so do not wait for job-Finished on reservation
+jobs: after `/distribution/install` completes, check `get_job_status` /
+`get_job_results_xml` and treat recipe Running + reservesys result Pass
+as success. `watch_job` polls until the job settles and will not report
+success for a held reservation — stop it once the install passes.
+- `provision_system` (distro tree ID) reinstalls a system you hold;
+  `release_system` frees it; `power_system` and `extend_watchdog`
+  operate on systems/recipes you already hold.
 
 ## Read-only mode
 Destructive tools (reserve/release/power/provision/loan/submit/cancel/

@@ -155,6 +155,13 @@ _register(
     """\
 After tasks complete you can keep the system for manual investigation.
 
+### Reading the job state (important)
+A reservation job STAYS Running for the entire hold — Running is the
+SUCCESS state here. The job only reaches Finished when the reservation
+is released or expires, so do not wait for job-Finished: after the
+install task passes, recipe Running + reservesys result Pass means the
+system is yours. The watchdog shows the remaining hold time.
+
 ### Method 1: <reservesys> element (recommended)
   <reservesys duration="86400"/>          -- 24 hours (default)
   <reservesys when="onfail"/>             -- only on failure
@@ -166,6 +173,16 @@ After tasks complete you can keep the system for manual investigation.
       <param name="RESERVETIME" value="86400"/>
     </params>
   </task>
+
+### Holding a system outside a job
+System condition governs scheduler eligibility: Automated = the
+scheduler may run jobs on it; Manual = excluded from scheduling for
+hands-on work. Manual reservation (reserve_system) needs condition=Manual
+(or loan the system first on instances that allow borrow-then-reserve).
+A loan is a temporary permission grant — the recipient may reserve,
+provision, and schedule on the system, and only recipient + owner may
+use it while loaned. Typical manual flow: loan -> reserve -> work ->
+release -> return_loan.
 
 ### Managing reservations
   Return early:  run `return2beaker.sh` on the system.
