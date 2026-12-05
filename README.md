@@ -31,7 +31,7 @@ Works with any Beaker server instance. Built on [FastMCP v4](https://gofastmcp.c
 - **`ToolError` on failures** — clients see `isError=true` with a clean message, never an `"Error: ..."` string or a raw traceback
 - **Progress notifications** from `watch_job` on clients that request them; polling is bounded by `max_polls` (default 120)
 - **Ask-first auto-retry** in `watch_job`: a correctable failure asks "Resubmit with the known fix?" before submitting anything — MRTR confirmation on 2026-07-28 clients, task input on clients with the tasks extension, elicitation on legacy clients; a decline ends the watch with the analysis report and nothing is resubmitted
-- **Tasks extension** (optional `[tasks]` extra): `watch_job` and `reserve_system` can run as background tasks on supporting clients — long `watch_job` polls no longer block the call, and per-poll progress is observable via `tasks/get`
+- **Tasks extension** (recommended `[tasks]` extra): `watch_job` and `reserve_system` can run as background tasks on supporting clients — long `watch_job` polls no longer block the call, and per-poll progress is observable via `tasks/get`
 - **Read-only mode**: `--read-only` / `--enabled-tools` gate the 12 write tools; read tools are never blocked
 
 ## Installation
@@ -52,23 +52,29 @@ podman build -t mcp-beaker:latest -f Containerfile .
 
 ### Pip / uvx
 
+**Recommended setup includes the `[tasks]` extra** — it lets `watch_job` and
+`reserve_system` run as background tasks on supporting clients, so hours-long
+Beaker jobs no longer block the tool call (per-poll progress stays observable
+via `tasks/get`). Clients without task support are unaffected; the extra only
+adds the capability.
+
 ```bash
-# Using uv (recommended)
+# Recommended (uv)
 pip install uv
-uvx mcp-beaker
-
-# Using pip
-pip install mcp-beaker
-mcp-beaker
-
-# With native Kerberos support (no bkr CLI needed -- requires krb5-devel on host)
-pip install mcp-beaker[kerberos]
-
-# With the MCP Tasks extension (watch_job / reserve_system as background tasks)
 uvx mcp-beaker[tasks]
 
-# Local development
-uv run --directory /path/to/mcp-beaker mcp-beaker
+# Recommended (pip)
+pip install mcp-beaker[tasks]
+mcp-beaker
+
+# With native Kerberos support as well (no bkr CLI needed -- requires krb5-devel on host)
+pip install mcp-beaker[tasks,kerberos]
+
+# Minimal install (no background-task support; watches run synchronously)
+uvx mcp-beaker
+
+# Local development (with the tasks extra)
+uv run --directory /path/to/mcp-beaker --extra tasks mcp-beaker
 ```
 
 ## Configuration

@@ -120,6 +120,10 @@ All notable changes to this project will be documented in this file.
 - `--enabled-tools` help text no longer overpromises: the allowlist
   restricts write-capable tools only; read tools are always available.
 
+### Notes
+
+- The `[tasks]` extra is now the recommended setup (README and container image include it): it unblocks hours-long `watch_job` / `reserve_system` as background tasks on supporting clients. Clients without task support are unaffected.
+
 ## [0.7.1] - 2026-08-19
 
 ### Added

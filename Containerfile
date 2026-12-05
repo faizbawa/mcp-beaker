@@ -5,7 +5,7 @@ RUN microdnf install -y python3 python3-pip krb5-devel gcc python3-devel \
 
 COPY . /app
 WORKDIR /app
-RUN python3 -m pip install --no-cache-dir --break-system-packages --prefix=/install ".[kerberos]"
+RUN python3 -m pip install --no-cache-dir --break-system-packages --prefix=/install ".[kerberos,tasks]"
 
 FROM registry.fedoraproject.org/fedora-minimal:43
 
