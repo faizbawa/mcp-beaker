@@ -37,6 +37,24 @@ All notable changes to this project will be documented in this file.
 - **Concurrent XML-RPC calls corrupted the shared transport** — http.client-based transports are not thread-safe; parallel tool calls (each dispatched via `to_thread`) interleaved on one connection, surfacing as "Idle"/"Request-sent" connection errors (observed independently by two live-test agents). XML-RPC transactions and proxy replacement are now serialized by a lock held only inside worker threads.
 
 ### Added
+- **Skills over MCP (SEP-2640, `io.modelcontextprotocol/skills`).** The
+  server now serves generic Beaker domain knowledge as Agent Skills via
+  FastMCP's `SkillsDirectoryProvider`, so skills-aware clients get
+  progressive disclosure of the domain semantics that previously lived
+  only in the always-on instructions. Three skills ship in the package
+  (`src/mcp_beaker/skills/`, included in the wheel): `beaker-reservations`
+  (job-based and manual reservation, the Running-is-success semantics of
+  a reservesys hold, watchdog extension), `beaker-system-condition` (the
+  condition field as scheduler eligibility, loan vs reservation), and
+  `beaker-job-lifecycle` (submit/watch/diagnose/cancel/clone, the
+  watchdog). Content policy: skills carry **public Beaker documentation
+  only** — nothing workspace-, team-, or deployment-specific — and a test
+  enforces the forbidden-strings list against future edits. The
+  instructions and `beaker://docs` resources are unchanged (the skills
+  are an additional surface: one-liners stay in the instructions so they
+  are in context before an agent's first call; the skills carry the
+  depth). The provider scans the directory once at startup; set
+  `BEAKER_SKILLS_RELOAD=1` to re-scan per request while editing.
 - Optional `[tasks]` extra (MCP Tasks extension,
   `io.modelcontextprotocol/tasks`): `watch_job` and `reserve_system` are
   task-enabled, so clients that support the extension can run them as

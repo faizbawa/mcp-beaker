@@ -6,10 +6,12 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware.response_limiting import ResponseLimitingMiddleware
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from pydantic import BaseModel, ConfigDict
 
 from mcp_beaker.client import BeakerClient
@@ -48,13 +50,13 @@ CACHE_TTL = _int_env("BEAKER_CACHE_TTL", 300, minimum=0)
 MAX_RESPONSE_BYTES = _int_env("BEAKER_MAX_RESPONSE_BYTES", 200_000, minimum=1024)
 
 UNBOUNDED_OUTPUT_TOOLS = [
-    "search_tasks",        # up to 500 formatted task lines
-    "list_systems",        # up to 200 formatted system lines
-    "search_systems",      # advancedsearch results, limit-parameterized
-    "list_distro_trees",   # one formatted block per distro tree
-    "list_jobs",           # full per-job details when fetch_details=true
-    "get_job_results_xml", # raw Beaker results XML — unbounded
-    "get_job_logs",        # one line per log file across all recipes/tasks
+    "search_tasks",  # up to 500 formatted task lines
+    "list_systems",  # up to 200 formatted system lines
+    "search_systems",  # advancedsearch results, limit-parameterized
+    "list_distro_trees",  # one formatted block per distro tree
+    "list_jobs",  # full per-job details when fetch_details=true
+    "get_job_results_xml",  # raw Beaker results XML — unbounded
+    "get_job_logs",  # one line per log file across all recipes/tasks
     "get_system_history",  # unbounded activity history entries
 ]
 
@@ -97,7 +99,7 @@ def beaker_client(ctx) -> BeakerClient:  # noqa: ANN001
     wire request exists) and the server-cached lifespan result is read via
     the ``ctx.lifespan_context`` property instead.
     """
-    rc = getattr(ctx, 'request_context', None)
+    rc = getattr(ctx, "request_context", None)
     if rc is not None:
         return rc.lifespan_context.client
     return ctx.lifespan_context.client
@@ -105,7 +107,7 @@ def beaker_client(ctx) -> BeakerClient:  # noqa: ANN001
 
 def beaker_settings(ctx: object) -> ServerSettings:
     """Retrieve the ServerSettings from the lifespan context (both modes)."""
-    rc = getattr(ctx, 'request_context', None)
+    rc = getattr(ctx, "request_context", None)
     if rc is not None:
         return rc.lifespan_context.settings  # type: ignore[attr-defined]
     return ctx.lifespan_context.settings  # type: ignore[attr-defined]
@@ -149,6 +151,29 @@ try:
     mcp.add_extension(TasksExtension())
 except ImportError:
     pass
+
+# Skills (SEP-2640, MCP Skills extension): generic Beaker domain
+# knowledge served as Agent Skills for clients that support the
+# extension, giving progressive disclosure of depth that today lives
+# only in the always-on instructions. The operational one-liners stay
+# in USAGE_INSTRUCTIONS — they must be in context before an agent's
+# first call; the skills carry the detail. Skill content is PUBLIC
+# Beaker documentation only (beaker-project.org); nothing
+# workspace-, team-, or deployment-specific may go in these files —
+# tests/test_skills.py enforces that.
+#
+# The directory is resolved relative to the package so it works both
+# from a repo checkout and from an installed wheel (the SKILL.md files
+# ship as package data). An invalid skill folder raises ValueError at
+# construction, so a server never starts with skills silently missing.
+SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+
+# reload=True re-scans the directory on every request (for editing);
+# the default static scan runs once at construction, which is what
+# production wants.
+_skills_reload = os.environ.get("BEAKER_SKILLS_RELOAD", "").lower() in ("1", "true", "yes")
+
+mcp.add_provider(SkillsDirectoryProvider(SKILLS_DIR, reload=_skills_reload))
 
 # Import tool modules to register them with the MCP server.
 # This must happen after mcp is created so the @mcp.tool() decorators can reference it.
