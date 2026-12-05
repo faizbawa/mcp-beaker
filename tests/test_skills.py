@@ -106,9 +106,15 @@ class TestServerWiring:
 
     def test_skills_extension_registered(self):
         # The provider requires the MCP Skills extension; add_provider
-        # auto-registers it. Must not disturb the tasks extension.
+        # auto-registers it. The tasks extension is registered iff the
+        # [tasks] extra is installed (CI runs the default env without it).
+        from mcp_beaker.servers.helpers import TASKS_AVAILABLE
+
         assert "io.modelcontextprotocol/skills" in mcp._extensions
-        assert "io.modelcontextprotocol/tasks" in mcp._extensions
+        if TASKS_AVAILABLE:
+            assert "io.modelcontextprotocol/tasks" in mcp._extensions
+        else:
+            assert "io.modelcontextprotocol/tasks" not in mcp._extensions
 
     async def test_server_lifespan_starts_with_skills_provider(self, monkeypatch):
         monkeypatch.setenv("BEAKER_URL", "https://beaker.test.example.com")
