@@ -7,9 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Changed
 - Upgrade FastMCP from 3.x to 4.2.6 (mcp SDK 2.3.0). FastMCP 4 speaks the
   2026-07-28 MCP protocol revision and negotiates backward to older clients,
-  so Claude Desktop / Cursor / Claude Code connections keep working unchanged.
-- Python floor unchanged: still `>=3.11`. No application code changes were
-  required for the upgrade.
+  so Claude Desktop / Cursor / Claude Code connections keep working
+  unchanged. The Python floor is unchanged (`>=3.11`) and no
+  application-code changes were required for the upgrade itself.
 - Tools now raise `ToolError` instead of returning `"Error: ..."` strings, so
   clients see `isError=true` with a clean message (never a raw traceback).
   The per-module `_error()` helpers were replaced by one shared helper in
@@ -20,9 +20,14 @@ All notable changes to this project will be documented in this file.
   destructiveHint=true when a hint is absent. Read tools are `READ_ONLY`;
   mutating tools are `DESTRUCTIVE`; `watch_job` is annotated `READ_ONLY`
   (observing) but remains write-gated because its auto-retry resubmits jobs.
-- `search_tasks` takes a `limit` parameter (default 50, hard max 500).
-- `list_systems` caps results at 200 (previously `limit=0` requested
-  page_size=10000).
+- Server-level usage instructions (`instructions=` in the MCP handshake):
+  concise Beaker-specific agent guidance — auth model, search vs list,
+  job lifecycle, reservation workflow, write-gating and output-cap
+  behavior.
+- Tool-list caching hints: the server advertises `cache_ttl=300` /
+  `cache_scope='private'` (2026-07-28 protocol; env-overridable via
+  `BEAKER_CACHE_TTL`), so caching clients stop re-fetching the tool list
+  on every turn.
 - HTTP layer consolidated: the three `rest_*_json` methods shared ~90
   triplicated lines (cookie assembly, login-redirect detection, error
   mapping); they now all delegate to one `_request()` helper on a single
@@ -37,21 +42,16 @@ All notable changes to this project will be documented in this file.
   synchronous XML-RPC login / SPNEGO HTTP exchange directly on the event
   loop after a stale connection; both now run via `asyncio.to_thread`,
   matching `_ensure_xmlrpc_auth` / `_ensure_rest_auth`.
-- Tool-list caching hints: the server advertises `cache_ttl=300` /
-  `cache_scope='private'` (2026-07-28 protocol; env-overridable via
-  `BEAKER_CACHE_TTL`), so caching clients stop re-fetching the tool list
-  on every turn.
-- Scoped response limiting: `ResponseLimitingMiddleware` caps output of
-  the unbounded-output tools (`search_tasks`, `list_systems`,
+- Output caps on unbounded results: `search_tasks` takes a `limit`
+  parameter (default 50, hard max 500) and `list_systems` caps results at
+  200 (previously `limit=0` requested page_size=10000). On top of the
+  per-tool caps, `ResponseLimitingMiddleware` caps output of the
+  unbounded-output tools (`search_tasks`, `list_systems`,
   `search_systems`, `list_distro_trees`, `list_jobs`,
   `get_job_results_xml`, `get_job_logs`, `get_system_history`) at
   200,000 bytes (env-overridable via `BEAKER_MAX_RESPONSE_BYTES`), with
   an explicit truncation marker. Fixed-shape tools are deliberately left
   unlimited so they keep their advertised output schemas.
-- Server-level usage instructions (`instructions=` in the MCP handshake):
-  concise Beaker-specific agent guidance — auth model, search vs list,
-  job lifecycle, reservation workflow, write-gating and output-cap
-  behavior.
 - Added `AGENTS.md` at the repo root (commands, architecture, invariants,
   known gotchas) on the mcp-remote-ssh model.
 

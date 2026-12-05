@@ -8,7 +8,7 @@
 
 MCP server for [Beaker](https://beaker-project.org/) lab automation -- system provisioning, job management, distro discovery, and failure diagnosis.
 
-Works with any Beaker server instance. Built on [FastMCP v3](https://gofastmcp.com/) and designed for use with AI coding assistants (Cursor, Claude Desktop, etc.).
+Works with any Beaker server instance. Built on [FastMCP v4](https://gofastmcp.com/) (speaks the 2026-07-28 MCP protocol revision, negotiates backward to older clients) and designed for use with AI coding assistants (Cursor, Claude Desktop, etc.).
 
 ## Features
 
@@ -21,6 +21,16 @@ Works with any Beaker server instance. Built on [FastMCP v3](https://gofastmcp.c
 - **10 documentation topics** exposed as MCP resources
 - **2 workflow prompts** for common tasks (reserve system, diagnose job)
 - **Generic**: works with any Beaker URL, configurable SSL/CA settings
+
+## Modern MCP features
+
+- **Usage instructions** shipped to every connecting client via the handshake — Beaker-specific agent guidance (auth model, search vs list, job lifecycle, write-gating)
+- **Full tool annotations** — all four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) declared on every tool, so clients can gate destructive calls
+- **Tool-list caching hints** (`cache_ttl=300`, private scope; override with `BEAKER_CACHE_TTL`) — caching clients stop re-fetching the tool list every turn
+- **Response limiting** on the 8 unbounded-output tools, capped at 200 KB (`BEAKER_MAX_RESPONSE_BYTES`) with an explicit truncation marker; fixed-shape tools keep their advertised output schemas
+- **`ToolError` on failures** — clients see `isError=true` with a clean message, never an `"Error: ..."` string or a raw traceback
+- **Progress notifications** from `watch_job` on clients that request them; polling is bounded by `max_polls` (default 120)
+- **Read-only mode**: `--read-only` / `--enabled-tools` gate the 12 write tools; read tools are never blocked
 
 ## Installation
 
@@ -193,6 +203,10 @@ uvx mcp-beaker --transport streamable-http --port 8000
 | `BEAKER_OWNER` | No | `$USER` | Default owner for job queries |
 | `BEAKER_SSL_VERIFY` | No | `true` | Verify SSL certificates |
 | `BEAKER_CA_CERT` | No | -- | Path to CA certificate bundle |
+| `BEAKER_READ_ONLY` | No | `false` | Block all write tools (set by `--read-only`) |
+| `BEAKER_ENABLED_TOOLS` | No | -- | Comma-separated tool allowlist (set by `--enabled-tools`) |
+| `BEAKER_CACHE_TTL` | No | `300` | Seconds clients may cache the tool list |
+| `BEAKER_MAX_RESPONSE_BYTES` | No | `200000` | Response cap for unbounded-output tools |
 | `KRB5_PRINCIPAL` | Container only | -- | Kerberos principal for `kinit` inside container |
 | `KRB5_PASSWORD` | Container only | -- | Kerberos password for `kinit` inside container |
 | `BEAKER_CA_CERT_DATA` | Container only | -- | PEM-encoded CA certificate written to file at startup |
@@ -212,8 +226,9 @@ Options:
   --ca-cert TEXT                           CA certificate bundle path
   --auth-method [kerberos|password]        Authentication method
   --kerberos-backend [http|bkr]            Kerberos backend (default: http)
-  --read-only                              Disable all write tools
+  --read-only                              Disable all write tools (read tools always allowed)
   --enabled-tools TEXT                     Comma-separated tools to enable
+  --env-file FILE                          Path to .env file
   -v, --verbose                            Increase verbosity (-v info, -vv debug)
   --version                                Show version
   --help                                   Show this message
@@ -239,7 +254,7 @@ Options:
 | `list_os_families` | List all known OS families |
 | `whoami` | Show authenticated user info |
 | `list_lab_controllers` | List all lab controllers |
-| `search_tasks` | Search the task library |
+| `search_tasks` | Search the task library (limit up to 500) |
 
 ### Write Tools (12)
 
@@ -248,7 +263,7 @@ Options:
 | `submit_job` | Submit a job from XML (with validation and auto-fill) |
 | `clone_job` | Clone and resubmit an existing job |
 | `cancel_job` | Cancel a running/queued job |
-| `watch_job` | Poll until completion with failure analysis and auto-retry |
+| `watch_job` | Poll until completion (bounded by `max_polls`, default 120) with failure analysis, auto-retry, and progress notifications |
 | `reserve_system` | Manually reserve a system |
 | `release_system` | Release a manually reserved system |
 | `loan_system` | Grant a loan for a system to a user |
@@ -286,12 +301,14 @@ Set `BEAKER_AUTH_METHOD=password` along with `BEAKER_USERNAME` and `BEAKER_PASSW
 ```
 src/mcp_beaker/
   __init__.py           # Click CLI entry point
-  config.py             # BeakerConfig dataclass
+  config.py             # BeakerConfig + ServerSettings dataclasses
   exceptions.py         # Custom exceptions
-  client.py             # BeakerClient (XML-RPC + REST)
+  client.py             # BeakerClient (XML-RPC + REST, pooled connections)
+  instructions.py       # Server-level usage instructions for clients
   models/               # Pydantic response models
   servers/
-    __init__.py         # FastMCP server, lifespan, DI helper
+    __init__.py         # FastMCP server, lifespan, DI helper, response limiting
+    helpers.py          # Shared tool-annotation presets + ToolError helper
     systems.py          # System tools (6 read + 6 write)
     jobs.py             # Job tools (4 read + 6 write)
     distros.py          # Distro tools (2 read)
