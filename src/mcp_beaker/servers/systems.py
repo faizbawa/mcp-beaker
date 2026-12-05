@@ -153,7 +153,7 @@ async def list_systems(
     params: list[tuple[str, str]] = [("page_size", page_size)]
     if filter_type != "all":
         params.append(("preset", filter_type))
-        await client._ensure_rest_auth()
+        await client.ensure_auth()
     if hostname:
         host_params = _build_advancedsearch_params({"hostname": hostname}, limit=int(page_size))
         params.extend(p for p in host_params if p[0] != "page_size")

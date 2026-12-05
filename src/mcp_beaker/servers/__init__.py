@@ -91,16 +91,15 @@ async def beaker_lifespan(server: FastMCP) -> AsyncIterator[LifespanContext]:
 def beaker_client(ctx) -> BeakerClient:  # noqa: ANN001
     """Retrieve the BeakerClient from the lifespan context.
 
-    This is the DI helper every tool calls. Uses the standard FastMCP v3
-    access pattern: ``ctx.request_context.lifespan_context``.
+    This is the DI helper every tool calls:
+    ``ctx.request_context.lifespan_context.client``.
     """
     return ctx.request_context.lifespan_context.client
 
 
 def beaker_settings(ctx: object) -> ServerSettings:
     """Retrieve the ServerSettings from the lifespan context."""
-    settings: ServerSettings = ctx.request_context.lifespan_context.settings  # type: ignore[attr-defined]
-    return settings
+    return ctx.request_context.lifespan_context.settings  # type: ignore[attr-defined]
 
 
 def check_write_allowed(ctx: object, tool_name: str) -> None:

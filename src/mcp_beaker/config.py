@@ -87,7 +87,6 @@ class ServerSettings:
 
     read_only: bool = False
     enabled_tools: list[str] = field(default_factory=list)
-    verbose: int = 0
 
     @classmethod
     def from_env(cls) -> ServerSettings:

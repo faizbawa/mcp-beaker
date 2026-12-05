@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from mcp_beaker.models.distro import DistroTreeInfo
@@ -308,10 +307,3 @@ def format_whoami(info: dict[str, Any]) -> str:
     if info.get("email_address"):
         lines.append(f"  Email   : {info['email_address']}")
     return "\n".join(lines)
-
-
-def format_generic_result(data: Any, label: str = "Result") -> str:
-    """Format an arbitrary result as indented JSON."""
-    if isinstance(data, (dict, list)):
-        return f"{label}:\n{json.dumps(data, indent=2, ensure_ascii=False)}"
-    return f"{label}: {data}"

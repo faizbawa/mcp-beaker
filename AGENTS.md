@@ -57,7 +57,7 @@ src/mcp_beaker/
     │                      #   check_write_allowed()
     ├── helpers.py         # SHARED FACILITIES — use these, don't reinvent:
     │                      #   annotation presets (READ_ONLY/MUTATING/
-    │                      #   DESTRUCTIVE/OPEN_WORLD/IDEMPOTENT),
+    │                      #   DESTRUCTIVE),
     │                      #   TASKS_AVAILABLE probe, ask_confirmation()
     │                      #   (dual-era MRTR guard), tool_error()
     ├── general.py         # whoami, list_lab_controllers
@@ -84,8 +84,8 @@ src/mcp_beaker/
    path** — path injection guard.
 5. The XML-RPC auth routines (`_ensure_password_auth`,
    `_ensure_spnego_auth`) are synchronous and must only ever be dispatched
-   via `asyncio.to_thread` (`_ensure_xmlrpc_auth`, `_ensure_rest_auth`,
-   `_reauth`) so the event loop is never blocked.
+   via `asyncio.to_thread` (`ensure_auth()`) so the event loop is never
+   blocked.
 6. REST calls go through the shared pooled client (`_get_http_client()`,
    closed in the lifespan teardown via `client.aclose()`); the
    `beaker_auth_token` session cookie is sent as an explicit

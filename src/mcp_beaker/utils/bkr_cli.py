@@ -213,7 +213,3 @@ async def bkr_watchdog_extend(taskspec: str, seconds: int) -> None:
         error_prefix=f"bkr watchdog-extend {taskspec} failed",
     )
 
-
-# -- Legacy aliases kept for backwards compatibility -------------------------
-
-submit_job_via_bkr = bkr_job_submit

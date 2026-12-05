@@ -225,8 +225,8 @@ class BeakerClient:
             ) from exc
 
         # NOTE: the httpx.get below is synchronous. This method is always
-        # dispatched via asyncio.to_thread (see _ensure_xmlrpc_auth,
-        # _ensure_rest_auth and _reauth), so it never blocks the event loop.
+        # dispatched via asyncio.to_thread (see ensure_auth), so it never
+        # blocks the event loop.
         verify = self._get_verify()
         response = httpx.get(
             f"{self.config.url}/login",
@@ -247,13 +247,17 @@ class BeakerClient:
         self._authenticated = True
         logger.info("SPNEGO authentication successful for %s", host)
 
-    async def _reauth(self) -> None:
-        """Re-authenticate using the configured method after a connection reset.
+    async def ensure_auth(self) -> None:
+        """Establish a Beaker session with the configured auth method.
 
-        The auth routines are synchronous (XML-RPC login / SPNEGO HTTP
-        exchange), so they run in a worker thread — this method used to
-        call them directly on the event loop, blocking every other tool
-        call for the duration of the login round-trip.
+        Single dispatch point for password (XML-RPC ``login_password``) and
+        Kerberos/SPNEGO (``kerberos_backend="http"``); the ``bkr`` CLI
+        backend needs no session. The auth routines are synchronous (XML-RPC
+        login / SPNEGO HTTP exchange), so they run in a worker thread —
+        calling them directly on the event loop would block every other
+        tool call for the duration of the login round-trip. Used both for
+        initial authentication and for re-authentication after a connection
+        reset or an expired session cookie.
         """
         if self.config.auth_method == "password":
             await asyncio.to_thread(self._ensure_password_auth)
@@ -262,6 +266,27 @@ class BeakerClient:
             and self.config.kerberos_backend == "http"
         ):
             await asyncio.to_thread(self._ensure_spnego_auth)
+
+    async def _retry_with_fresh_proxy(self, _call: Any) -> Any:
+        """Re-run an XML-RPC call on a fresh proxy after a connection failure.
+
+        Drops the authenticated state (a reset invalidates the session), so
+        the call re-authenticates first when a session existed. A failure on
+        the retry is terminal — it is mapped to the typed errors instead of
+        looping.
+        """
+        self._new_proxy()
+        if self._authenticated:
+            self._authenticated = False
+            await self.ensure_auth()
+        try:
+            return await asyncio.to_thread(_call, self._proxy)
+        except xmlrpc.client.Fault as exc:
+            raise BeakerXMLRPCError(exc.faultCode, exc.faultString) from exc
+        except Exception as exc:
+            raise BeakerConnectionError(
+                f"Could not connect to Beaker at {self.config.url}: {exc}"
+            ) from exc
 
     async def call_xmlrpc(self, method: str, *args: Any) -> Any:
         """Call a Beaker XML-RPC method, handling auth and threading.
@@ -283,34 +308,12 @@ class BeakerClient:
             raise BeakerXMLRPCError(exc.faultCode, exc.faultString) from exc
         except (ConnectionError, OSError, http.client.HTTPException) as exc:
             logger.debug("XML-RPC connection failed (%s), retrying with fresh proxy", exc)
-            proxy = self._new_proxy()
-            if self._authenticated:
-                self._authenticated = False
-                await self._reauth()
-            try:
-                return await asyncio.to_thread(_call, proxy)
-            except xmlrpc.client.Fault as exc2:
-                raise BeakerXMLRPCError(exc2.faultCode, exc2.faultString) from exc2
-            except Exception as exc2:
-                raise BeakerConnectionError(
-                    f"Could not connect to Beaker at {self.config.url}: {exc2}"
-                ) from exc2
+            return await self._retry_with_fresh_proxy(_call)
         except Exception as exc:
             err_msg = str(exc)
             if err_msg in ("Idle", "Request-sent", "") or "RemoteDisconnected" in err_msg:
                 logger.debug("Stale XML-RPC connection (%s), retrying with fresh proxy", exc)
-                proxy = self._new_proxy()
-                if self._authenticated:
-                    self._authenticated = False
-                    await self._reauth()
-                try:
-                    return await asyncio.to_thread(_call, proxy)
-                except xmlrpc.client.Fault as exc2:
-                    raise BeakerXMLRPCError(exc2.faultCode, exc2.faultString) from exc2
-                except Exception as exc2:
-                    raise BeakerConnectionError(
-                        f"Could not connect to Beaker at {self.config.url}: {exc2}"
-                    ) from exc2
+                return await self._retry_with_fresh_proxy(_call)
             raise BeakerConnectionError(
                 f"Could not connect to Beaker at {self.config.url}: {exc}"
             ) from exc
@@ -321,16 +324,6 @@ class BeakerClient:
         self._session_cookie = None
         if self._cookie_transport is not None:
             self._cookie_transport._cookies.clear()
-
-    async def _ensure_xmlrpc_auth(self) -> None:
-        """Establish a Beaker XML-RPC session if the configured method needs one."""
-        if self.config.auth_method == "password":
-            await asyncio.to_thread(self._ensure_password_auth)
-        elif (
-            self.config.auth_method == "kerberos"
-            and self.config.kerberos_backend == "http"
-        ):
-            await asyncio.to_thread(self._ensure_spnego_auth)
 
     async def call_xmlrpc_authenticated(self, method: str, *args: Any) -> Any:
         """Call an XML-RPC method that requires authentication.
@@ -343,7 +336,7 @@ class BeakerClient:
         If a cached session is rejected as Anonymous, re-authenticate once
         and retry. A second Anonymous fault is raised as-is.
         """
-        await self._ensure_xmlrpc_auth()
+        await self.ensure_auth()
         try:
             return await self.call_xmlrpc(method, *args)
         except BeakerXMLRPCError as exc:
@@ -354,7 +347,7 @@ class BeakerClient:
                 exc.fault_string,
             )
             self._clear_session()
-            await self._ensure_xmlrpc_auth()
+            await self.ensure_auth()
             return await self.call_xmlrpc(method, *args)
 
     # -- REST / HTTP --------------------------------------------------------
@@ -428,7 +421,7 @@ class BeakerClient:
         capped at 30s, up to 2 retries before raising the mapped error).
         """
         if ensure_auth:
-            await self._ensure_rest_auth()
+            await self.ensure_auth()
         url = f"{self.config.url}{path}"
         client = self._get_http_client()
         request_headers = self._auth_headers(headers)
@@ -528,16 +521,6 @@ class BeakerClient:
         response = await self.rest_get(path, **kwargs)
         return response.text
 
-    async def _ensure_rest_auth(self) -> None:
-        """Ensure the session cookie is set for REST calls that need auth."""
-        if self.config.auth_method == "password":
-            await asyncio.to_thread(self._ensure_password_auth)
-        elif (
-            self.config.auth_method == "kerberos"
-            and self.config.kerberos_backend == "http"
-        ):
-            await asyncio.to_thread(self._ensure_spnego_auth)
-
     async def rest_post_json(
         self,
         path: str,
@@ -624,9 +607,6 @@ class BeakerClient:
         return await self.call_xmlrpc_authenticated(
             "jobs.set_response", taskid, response,
         )
-
-    async def taskactions_task_info(self, taskid: str) -> dict[str, Any]:
-        return await self.call_xmlrpc("taskactions.task_info", taskid)
 
     async def taskactions_to_xml(
         self,

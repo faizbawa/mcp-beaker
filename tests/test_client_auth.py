@@ -221,27 +221,27 @@ class TestSessionCookieInjection:
 
 
 # ---------------------------------------------------------------------------
-# _reauth dispatches correctly
+# ensure_auth dispatches correctly
 # ---------------------------------------------------------------------------
 
 
-class TestReauth:
-    async def test_reauth_password(self):
+class TestEnsureAuth:
+    async def test_ensure_auth_password(self):
         client = _make_client(auth_method="password", username="u", password="p")
         with patch.object(client, "_ensure_password_auth") as mock_pw:
-            await client._reauth()
+            await client.ensure_auth()
             mock_pw.assert_called_once()
 
-    async def test_reauth_kerberos_http(self):
+    async def test_ensure_auth_kerberos_http(self):
         client = _make_client(kerberos_backend="http")
         with patch.object(client, "_ensure_spnego_auth") as mock_spnego:
-            await client._reauth()
+            await client.ensure_auth()
             mock_spnego.assert_called_once()
 
-    async def test_reauth_kerberos_bkr_is_noop(self):
-        """When bkr backend is selected, _reauth does nothing (bkr handles auth)."""
+    async def test_ensure_auth_kerberos_bkr_is_noop(self):
+        """When bkr backend is selected, ensure_auth does nothing (bkr handles auth)."""
         client = _make_client(kerberos_backend="bkr")
-        await client._reauth()
+        await client.ensure_auth()
 
 
 # ---------------------------------------------------------------------------

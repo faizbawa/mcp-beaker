@@ -42,7 +42,6 @@ def mock_client(beaker_config: BeakerConfig) -> BeakerClient:
     client.jobs_filter = AsyncMock(return_value=["J:100", "J:101"])
     client.jobs_upload = AsyncMock(return_value="J:200")
     client.jobs_set_response = AsyncMock(return_value=None)
-    client.taskactions_task_info = AsyncMock(return_value={"state": "Completed", "method": "test"})
     client.taskactions_to_xml = AsyncMock(return_value="<job>cloned</job>")
     client.taskactions_files = AsyncMock(return_value=[
         {
@@ -81,7 +80,7 @@ def mock_client(beaker_config: BeakerConfig) -> BeakerClient:
     client.systems_loan_grant = AsyncMock(return_value=None)
     client.systems_loan_return = AsyncMock(return_value=None)
     client.recipes_tasks_extend = AsyncMock(return_value=None)
-    client._ensure_rest_auth = AsyncMock(return_value=None)
+    client.ensure_auth = AsyncMock(return_value=None)
 
     _json_response = {
         "id": 100, "status": "Completed", "result": "Pass",
