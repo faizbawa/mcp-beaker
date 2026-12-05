@@ -186,9 +186,7 @@ release -> return_loan.
 
 ### Managing reservations
   Return early:  run `return2beaker.sh` on the system.
-  Extend:        use the extend_watchdog tool, `bkr watchdog-extend`,
-                 or run `extendtesttime.sh 99` on the reserved system
-                 (argument is hours, from the guest itself).
+  Extend:        use the extend_watchdog tool or `bkr watchdog-extend`.
 """,
 )
 
