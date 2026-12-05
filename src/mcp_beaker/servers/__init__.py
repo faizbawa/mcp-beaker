@@ -129,6 +129,19 @@ mcp.add_middleware(
     ResponseLimitingMiddleware(max_size=MAX_RESPONSE_BYTES, tools=UNBOUNDED_OUTPUT_TOOLS)
 )
 
+# Tasks extension (io.modelcontextprotocol/tasks): when the optional
+# `mcp-beaker[tasks]` extra is installed, tools marked task=True (watch_job,
+# reserve_system) can run as background tasks for clients that support the
+# extension. Without the extra, those tools simply run synchronously as before.
+# Registration is conditional because FastMCP refuses to START a server that
+# has task-enabled tools without the extension (validated in the lifespan).
+try:
+    from fastmcp_tasks import TasksExtension
+
+    mcp.add_extension(TasksExtension())
+except ImportError:
+    pass
+
 # Import tool modules to register them with the MCP server.
 # This must happen after mcp is created so the @mcp.tool() decorators can reference it.
 from mcp_beaker.servers import (  # noqa: E402, F401

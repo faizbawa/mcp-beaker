@@ -30,6 +30,8 @@ Works with any Beaker server instance. Built on [FastMCP v4](https://gofastmcp.c
 - **Response limiting** on the 8 unbounded-output tools, capped at 200 KB (`BEAKER_MAX_RESPONSE_BYTES`) with an explicit truncation marker; fixed-shape tools keep their advertised output schemas
 - **`ToolError` on failures** — clients see `isError=true` with a clean message, never an `"Error: ..."` string or a raw traceback
 - **Progress notifications** from `watch_job` on clients that request them; polling is bounded by `max_polls` (default 120)
+- **Ask-first auto-retry** in `watch_job`: a correctable failure asks "Resubmit with the known fix?" before submitting anything — MRTR confirmation on 2026-07-28 clients, task input on clients with the tasks extension, elicitation on legacy clients; a decline ends the watch with the analysis report and nothing is resubmitted
+- **Tasks extension** (optional `[tasks]` extra): `watch_job` and `reserve_system` can run as background tasks on supporting clients — long `watch_job` polls no longer block the call, and per-poll progress is observable via `tasks/get`
 - **Read-only mode**: `--read-only` / `--enabled-tools` gate the 12 write tools; read tools are never blocked
 
 ## Installation
@@ -61,6 +63,9 @@ mcp-beaker
 
 # With native Kerberos support (no bkr CLI needed -- requires krb5-devel on host)
 pip install mcp-beaker[kerberos]
+
+# With the MCP Tasks extension (watch_job / reserve_system as background tasks)
+uvx mcp-beaker[tasks]
 
 # Local development
 uv run --directory /path/to/mcp-beaker mcp-beaker

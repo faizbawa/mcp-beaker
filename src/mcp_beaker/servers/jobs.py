@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Annotated, Any
 
 from fastmcp import Context
 from fastmcp.dependencies import Progress
 from fastmcp.exceptions import ToolError
+from mcp_types import InputRequiredResult
 from pydantic import Field
 
 from mcp_beaker.exceptions import BeakerError, BeakerNotFoundError
 from mcp_beaker.models.job import JobInfo, LogFileEntry
 from mcp_beaker.servers import beaker_client, check_write_allowed, mcp
-from mcp_beaker.servers.helpers import DESTRUCTIVE, MUTATING, READ_ONLY, tool_error
+from mcp_beaker.servers.helpers import (
+    DESTRUCTIVE,
+    MUTATING,
+    READ_ONLY,
+    TASKS_AVAILABLE,
+    ask_confirmation,
+    tool_error,
+)
 from mcp_beaker.utils.diagnosis import attempt_auto_fix, diagnose_job
 from mcp_beaker.utils.formatting import (
     FAILURE_RESULTS,
@@ -370,6 +379,9 @@ async def cancel_job(
     # readOnlyHint=true would let clients skip confirmation for that.
     # It is not primarily destructive either, so not DESTRUCTIVE.
     annotations=MUTATING,
+    # Task-enabled only when the [tasks] extra is installed -- FastMCP refuses
+    # to start a server with task-enabled tools but no TasksExtension.
+    task=TASKS_AVAILABLE,
 )
 async def watch_job(
     ctx: Context,
@@ -388,15 +400,18 @@ async def watch_job(
         ),
     ] = 120,
     progress: Progress = Progress(),  # noqa: B008 -- FastMCP dependency injection
-) -> str:
-    """Watch a Beaker job until completion, with failure analysis and auto-retry.
+) -> str | InputRequiredResult:
+    """Watch a Beaker job until completion, with failure analysis and ask-first retry.
 
     Polls the job until it settles (bounded by max_polls). On success,
     returns a report. On failure, performs deep analysis (failure reasons,
-    constraints, suggestions) and can auto-generate a corrected XML and
-    resubmit up to max_retries times. Progress is reported to clients
-    that request progress notifications. Also works on already-finished
-    jobs for post-mortem analysis.
+    constraints, suggestions) and, when a corrected XML can be generated and
+    retries remain, asks before resubmitting (MRTR confirmation on modern
+    clients, task input on clients with the tasks extension, elicitation on
+    legacy clients); a declined or unanswered confirmation ends the watch
+    with the analysis report and nothing is resubmitted. Progress is
+    reported to clients that request progress notifications. Also works on
+    already-finished jobs for post-mortem analysis.
     """
     check_write_allowed(ctx, "watch_job")
     numeric_id, err = parse_job_id(job_id)
@@ -406,62 +421,110 @@ async def watch_job(
     full_report_parts: list[str] = []
     current_id = numeric_id
     retries_used = 0
+    corrected_xml: str | None = None
+
+    # Resume leg (end-and-reenter): the client answered the retry
+    # confirmation. The watch state -- report so far, the failed job, the
+    # retry budget, and the corrected XML awaiting submission -- travelled in
+    # InputRequiredResult.request_state and comes back on ctx.request_state.
+    # Restoring it lets the tool skip re-polling the already-diagnosed job
+    # and go straight to the retry decision below.
+    resumed = _load_watch_state(ctx)
+    if resumed is not None:
+        full_report_parts = resumed["report"]
+        current_id = resumed["current_id"]
+        retries_used = resumed["retries_used"]
+        corrected_xml = resumed["corrected_xml"]
 
     while True:
-        try:
-            data = await _poll_until_done(client, current_id, poll_interval, max_polls, progress)
-        except ToolError as exc:
-            full_report_parts.append(str(exc))
-            break
-
-        if data is None:
-            full_report_parts.append(
-                f"\nJob J:{current_id} did not finish within {max_polls} polls "
-                f"({max_polls * poll_interval} seconds at {poll_interval}s interval). "
-                "Call watch_job again to keep watching, or get_job_status to check manually."
-            )
-            break
-
-        status = data.get("status", "Unknown")
-        result = data.get("result", "Unknown")
-
-        diagnosis = diagnose_job(data)
-        full_report_parts.append(diagnosis)
-
-        is_failed = status in FAILURE_STATUSES or result in FAILURE_RESULTS
-        if not is_failed:
-            is_finished = data.get("is_finished", False)
-            if is_finished:
-                full_report_parts.append(
-                    "\nJob completed successfully -- no failure analysis needed."
-                )
-            else:
-                full_report_parts.append(
-                    f"\nJob is in a positive state ({status} / {result}) "
-                    "-- no failure to analyse. Stopping watch."
-                )
-            break
-
-        try:
-            analysis_text, corrected_xml = await attempt_auto_fix(
-                client.config.url, int(current_id), client.rest_get_text
-            )
-        except Exception as exc:
-            logger.error("Failure analysis error for J:%s: %s", current_id, exc)
-            full_report_parts.append(f"\nFailure analysis could not be completed: {exc}")
-            break
-
-        full_report_parts.append("")
-        full_report_parts.append(analysis_text)
-
         if corrected_xml is None:
-            full_report_parts.append("\nNo automatic correction available -- exiting.")
-            break
+            try:
+                data = await _poll_until_done(
+                    client, current_id, poll_interval, max_polls, progress
+                )
+            except ToolError as exc:
+                full_report_parts.append(str(exc))
+                break
 
-        if retries_used >= max_retries:
+            if data is None:
+                full_report_parts.append(
+                    f"\nJob J:{current_id} did not finish within {max_polls} polls "
+                    f"({max_polls * poll_interval} seconds at {poll_interval}s interval). "
+                    "Call watch_job again to keep watching, or get_job_status to check manually."
+                )
+                break
+
+            status = data.get("status", "Unknown")
+            result = data.get("result", "Unknown")
+
+            diagnosis = diagnose_job(data)
+            full_report_parts.append(diagnosis)
+
+            is_failed = status in FAILURE_STATUSES or result in FAILURE_RESULTS
+            if not is_failed:
+                is_finished = data.get("is_finished", False)
+                if is_finished:
+                    full_report_parts.append(
+                        "\nJob completed successfully -- no failure analysis needed."
+                    )
+                else:
+                    full_report_parts.append(
+                        f"\nJob is in a positive state ({status} / {result}) "
+                        "-- no failure to analyse. Stopping watch."
+                    )
+                break
+
+            try:
+                analysis_text, fixed_xml = await attempt_auto_fix(
+                    client.config.url, int(current_id), client.rest_get_text
+                )
+            except Exception as exc:
+                logger.error("Failure analysis error for J:%s: %s", current_id, exc)
+                full_report_parts.append(f"\nFailure analysis could not be completed: {exc}")
+                break
+
+            full_report_parts.append("")
+            full_report_parts.append(analysis_text)
+
+            if fixed_xml is None:
+                full_report_parts.append("\nNo automatic correction available -- exiting.")
+                break
+
+            if retries_used >= max_retries:
+                full_report_parts.append(
+                    f"\nReached maximum auto-retries ({max_retries}). "
+                    "Please review the suggestions above."
+                )
+                break
+
+            corrected_xml = fixed_xml
+
+        # A fix is in hand and retries remain -- ask before resubmitting.
+        # On modern/task clients the first round returns an InputRequiredResult
+        # (nothing is submitted) and the re-entered call reads the answer; a
+        # decline or non-answer ends the watch. Legacy sync clients get an
+        # inline elicitation round-trip.
+        granted = await ask_confirmation(
+            ctx,
+            f"Job J:{current_id} failed: {_failure_summary(full_report_parts)}. "
+            f"Resubmit with the known fix (auto-retry {retries_used + 1}/{max_retries})?",
+            key=_RETRY_KEY,
+            request_state=json.dumps(
+                {
+                    "report": full_report_parts,
+                    "current_id": current_id,
+                    "retries_used": retries_used,
+                    "corrected_xml": corrected_xml,
+                }
+            ),
+        )
+        if isinstance(granted, InputRequiredResult):
+            return granted
+        if granted is not True:
             full_report_parts.append(
-                f"\nReached maximum auto-retries ({max_retries}). "
-                "Please review the suggestions above."
+                "\nAuto-retry declined (or left unanswered) -- ending watch. "
+                "The suggested fix was NOT submitted; review the analysis above "
+                "and resubmit manually via submit_job or clone_job if wanted."
             )
             break
 
@@ -483,6 +546,7 @@ async def watch_job(
             full_report_parts.append("Could not parse new job ID. Exiting.")
             break
         current_id = new_id
+        corrected_xml = None
         full_report_parts.append(f"Now watching corrected job J:{current_id} ...\n")
 
     return "\n".join(full_report_parts)
@@ -607,6 +671,64 @@ async def set_job_response(
 # ---------------------------------------------------------------------------
 
 _ACTIVE_STATUSES = {"Running", "Reserved", "Waiting", "Installing", "Scheduled"}
+
+# Channel key for the watch_job retry confirmation (MRTR input_requests map).
+_RETRY_KEY = "watch_job_retry"
+
+
+def _load_watch_state(ctx: Context) -> dict[str, Any] | None:
+    """Restore the watch state carried by a prior retry-confirmation ask.
+
+    A resume leg is identified by the client's answer to our retry question
+    being present in ``ctx.input_responses``; the state itself travels in the
+    echoed ``ctx.request_state`` (sealed on the wire by the framework, or
+    Redis-backed in a task worker). Returns ``None`` on a fresh call -- and
+    also when the state is missing or corrupt, in which case the tool simply
+    re-watches the original job and re-derives everything.
+    """
+    responses = getattr(ctx, "input_responses", None)
+    if not isinstance(responses, dict) or _RETRY_KEY not in responses:
+        return None
+    raw = getattr(ctx, "request_state", None)
+    if not isinstance(raw, str):
+        return None
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(state, dict):
+        return None
+    report = state.get("report")
+    current_id = state.get("current_id")
+    corrected = state.get("corrected_xml")
+    retries = state.get("retries_used", 0)
+    if (
+        not isinstance(report, list)
+        or not isinstance(current_id, (int, str))
+        or not isinstance(corrected, str)
+        or not isinstance(retries, int)
+    ):
+        return None
+    return {
+        "report": [str(part) for part in report],
+        "current_id": current_id,
+        "retries_used": retries,
+        "corrected_xml": corrected,
+    }
+
+
+def _failure_summary(report_parts: list[str]) -> str:
+    """One-line failure excerpt for the retry-confirmation question.
+
+    Uses the diagnosis (the last non-empty report entry at ask time), kept
+    short so the question stays readable in a client's confirmation UI.
+    """
+    summary = ""
+    for part in report_parts:
+        if part.strip():
+            summary = part.strip()
+    first_line = summary.splitlines()[0] if summary else "see the analysis report"
+    return first_line[:200]
 
 
 def _find_running_task(job: JobInfo) -> str | None:

@@ -17,7 +17,7 @@ from mcp_beaker.models.system import (
     SystemStatusInfo,
 )
 from mcp_beaker.servers import beaker_client, check_write_allowed, mcp
-from mcp_beaker.servers.helpers import DESTRUCTIVE, READ_ONLY, tool_error
+from mcp_beaker.servers.helpers import DESTRUCTIVE, READ_ONLY, TASKS_AVAILABLE, tool_error
 from mcp_beaker.utils.formatting import (
     format_system_arches,
     format_system_details,
@@ -450,6 +450,9 @@ async def get_system_arches(
     tags={"beaker", "write", "systems"},
     title="Reserve System",
     annotations=DESTRUCTIVE,
+    # Task-enabled only when the [tasks] extra is installed -- FastMCP refuses
+    # to start a server with task-enabled tools but no TasksExtension.
+    task=TASKS_AVAILABLE,
 )
 async def reserve_system(
     ctx: Context,

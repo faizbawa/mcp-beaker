@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [0.8.0] - Unreleased
 
+### Added
+- Optional `[tasks]` extra (MCP Tasks extension,
+  `io.modelcontextprotocol/tasks`): `watch_job` and `reserve_system` are
+  task-enabled, so clients that support the extension can run them as
+  background tasks instead of blocking the call — `watch_job` polls can run
+  for an hour. Without the extra installed both tools simply run
+  synchronously as before (`uv sync --extra tasks` / `pip install
+  mcp-beaker[tasks]` to enable). Per-poll `watch_job` progress stays
+  observable on the task path via `tasks/get`.
+- `watch_job`'s auto-retry is now ask-first instead of a blind resubmit:
+  when a failure has a correctable fix and retries remain, the tool asks
+  "Resubmit with the known fix?" before submitting anything. On 2026-07-28
+  (MRTR) clients this is a mid-task `InputRequiredResult` the client must
+  answer and re-invoke with; on task-mode clients the question parks the
+  task in `input_required` until answered via `tasks/update`; legacy
+  clients get an inline elicitation round-trip. A declined or unanswered
+  confirmation ends the watch with the full analysis report and nothing is
+  resubmitted. The watch state (report so far, failed job, corrected XML)
+  travels in `InputRequiredResult.request_state`, so the resumed call goes
+  straight to the retry decision instead of re-polling the diagnosed job.
+
 ### Changed
 - Upgrade FastMCP from 3.x to 4.2.6 (mcp SDK 2.3.0). FastMCP 4 speaks the
   2026-07-28 MCP protocol revision and negotiates backward to older clients,

@@ -27,6 +27,10 @@ dependencies = [
 
 [project.optional-dependencies]
 kerberos = ["gssapi>=1.8.0"]
+# Enables the MCP Tasks extension: tools marked task=True (watch_job,
+# reserve_system) can run as background tasks for clients that support it.
+# Without this extra those tools simply run synchronously.
+tasks = ["fastmcp[tasks]>=4.2,<5"]
 
 [[project.authors]]
 name = "faizbawa"
@@ -104,3 +108,8 @@ strict_equality = true
 [[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
+
+# Optional [tasks] extra: importable only when installed (`uv sync --extra tasks`).
+[[tool.mypy.overrides]]
+module = "fastmcp_tasks"
+ignore_missing_imports = true

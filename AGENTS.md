@@ -58,7 +58,8 @@ src/mcp_beaker/
     ├── helpers.py         # SHARED FACILITIES — use these, don't reinvent:
     │                      #   annotation presets (READ_ONLY/MUTATING/
     │                      #   DESTRUCTIVE/OPEN_WORLD/IDEMPOTENT),
-    │                      #   tool_error()
+    │                      #   TASKS_AVAILABLE probe, ask_confirmation()
+    │                      #   (dual-era MRTR guard), tool_error()
     ├── general.py         # whoami, list_lab_controllers
     ├── systems.py         # system search/details/reserve/loan/power
     ├── jobs.py            # job submit/watch/logs/results
@@ -106,7 +107,23 @@ src/mcp_beaker/
   `uv sync --reinstall-package fastmcp --reinstall-package fastmcp-slim`.
 - FastMCP's `Progress` raises `AssertionError` on `.set_total()` when no
   progress callback is wired — guard with `progress._impl is not None`
-  (see `watch_job`).
+  (see `watch_job`). `Progress` itself works in Docket task workers
+  (Redis-backed), so per-poll progress is observable via `tasks/get`.
+- FastMCP refuses to START a server that has task-enabled tools but no
+  tasks extension registered (validated in the lifespan, not at
+  registration — `list_tools()` will not catch it;
+  `tests/test_modern_features.py::TestServerWiring::test_server_lifespan_starts`
+  and a live stdio boot will). This is why `watch_job` / `reserve_system`
+  are decorated `task=TASKS_AVAILABLE` (from `servers/helpers.py`), which
+  is True only when the `[tasks]` extra is installed.
+- Mid-task input in a task worker CANNOT use `ctx.elicit()` (it raises
+  `ToolError` there) — use the guard pattern via `ask_confirmation()`
+  (helpers): return an `InputRequiredResult` and read
+  `ctx.input_responses` / `ctx.request_state` on the re-entered call. The
+  tasks extension captures the return, parks the task in `input_required`,
+  and re-runs the tool when the client answers via `tasks/update`; the
+  synchronous MRTR path re-invokes the tool the same way, so one code path
+  serves both (`watch_job`'s retry confirmation is the worked example).
 - `ResponseLimitingMiddleware` nulls a limited tool's advertised
   `outputSchema`, so it is SCOPED to `UNBOUNDED_OUTPUT_TOOLS` in
   `servers/__init__.py`. Tools there return formatted strings with no
