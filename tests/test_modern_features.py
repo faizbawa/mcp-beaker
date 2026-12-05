@@ -200,7 +200,9 @@ class TestWatchJobRetryConfirmation:
     async def test_unanswered_returns_question_without_resubmitting(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(return_value=FAILED_JOB)
         with _auto_fix():
-            result = await watch_job(modern_ctx(base=ctx), job_id="100", poll_interval=0)
+            result = await watch_job(
+                modern_ctx(base=ctx), job_id="100", poll_interval=0, auto_retry=True
+            )
 
         assert isinstance(result, InputRequiredResult)
         request = result.input_requests[_RETRY_KEY]
@@ -220,7 +222,9 @@ class TestWatchJobRetryConfirmation:
     async def test_accepted_resumes_and_resubmits(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(side_effect=[FAILED_JOB, SUCCESS_JOB])
         with _auto_fix():
-            guard = await watch_job(modern_ctx(base=ctx), job_id="100", poll_interval=0)
+            guard = await watch_job(
+                modern_ctx(base=ctx), job_id="100", poll_interval=0, auto_retry=True
+            )
         assert isinstance(guard, InputRequiredResult)
         mock_client.jobs_upload.assert_not_awaited()
 
@@ -231,7 +235,7 @@ class TestWatchJobRetryConfirmation:
             request_state=guard.request_state,
         )
         mock_client.rest_get_json = AsyncMock(return_value=SUCCESS_JOB)
-        result = await watch_job(resumed, job_id="100", poll_interval=0)
+        result = await watch_job(resumed, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_awaited_once()
         assert mock_client.jobs_upload.await_args[0][0] == FIXED_XML
@@ -242,7 +246,9 @@ class TestWatchJobRetryConfirmation:
     async def test_declined_ends_watch_without_resubmitting(self, ctx, mock_client):
         mock_client.rest_get_json = AsyncMock(return_value=FAILED_JOB)
         with _auto_fix():
-            guard = await watch_job(modern_ctx(base=ctx), job_id="100", poll_interval=0)
+            guard = await watch_job(
+                modern_ctx(base=ctx), job_id="100", poll_interval=0, auto_retry=True
+            )
         assert isinstance(guard, InputRequiredResult)
 
         resumed = modern_ctx(
@@ -250,7 +256,7 @@ class TestWatchJobRetryConfirmation:
             responses={_RETRY_KEY: declined()},
             request_state=guard.request_state,
         )
-        result = await watch_job(resumed, job_id="100", poll_interval=0)
+        result = await watch_job(resumed, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_not_awaited()
         assert isinstance(result, str)
@@ -269,7 +275,7 @@ class TestWatchJobRetryConfirmation:
         mock_client.rest_get_json = AsyncMock(side_effect=[FAILED_JOB, SUCCESS_JOB])
         with _auto_fix():
             resumed = modern_ctx(base=ctx, responses={_RETRY_KEY: accepted()}, request_state=None)
-            result = await watch_job(resumed, job_id="100", poll_interval=0)
+            result = await watch_job(resumed, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_not_awaited()
         assert isinstance(result, str)
@@ -290,7 +296,9 @@ class TestWatchJobRetryConfirmation:
                 side_effect=RuntimeError("guard channel exploded"),
             ),
         ):
-            result = await watch_job(modern_ctx(base=ctx), job_id="100", poll_interval=0)
+            result = await watch_job(
+                modern_ctx(base=ctx), job_id="100", poll_interval=0, auto_retry=True
+            )
 
         mock_client.jobs_upload.assert_not_awaited()
         assert isinstance(result, str)
@@ -305,7 +313,7 @@ class TestWatchJobRetryConfirmation:
         client_ctx = legacy_ctx(base=ctx)
         client_ctx.elicit = AsyncMock(side_effect=RuntimeError("no back-channel"))
         with _auto_fix():
-            result = await watch_job(client_ctx, job_id="100", poll_interval=0)
+            result = await watch_job(client_ctx, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_not_awaited()
         assert isinstance(result, str)
@@ -320,7 +328,9 @@ class TestWatchJobRetryConfirmation:
         failed_again = {**FAILED_JOB, "id": 200}
         mock_client.rest_get_json = AsyncMock(side_effect=[FAILED_JOB, failed_again])
         with _auto_fix():
-            guard = await watch_job(modern_ctx(base=ctx), job_id="100", poll_interval=0)
+            guard = await watch_job(
+                modern_ctx(base=ctx), job_id="100", poll_interval=0, auto_retry=True
+            )
         assert isinstance(guard, InputRequiredResult)
 
         resumed = modern_ctx(
@@ -330,7 +340,7 @@ class TestWatchJobRetryConfirmation:
         )
         mock_client.jobs_upload = AsyncMock(return_value="J:200")
         with _auto_fix():
-            result = await watch_job(resumed, job_id="100", poll_interval=0)
+            result = await watch_job(resumed, job_id="100", poll_interval=0, auto_retry=True)
 
         # First retry was confirmed and submitted...
         mock_client.jobs_upload.assert_awaited_once()
@@ -347,7 +357,7 @@ class TestWatchJobRetryConfirmation:
         mock_client.rest_get_json = AsyncMock(side_effect=[FAILED_JOB, SUCCESS_JOB])
         client_ctx = legacy_ctx(base=ctx, elicit_result=SimpleNamespace(action="accept", data=True))
         with _auto_fix():
-            result = await watch_job(client_ctx, job_id="100", poll_interval=0)
+            result = await watch_job(client_ctx, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_awaited_once()
         assert isinstance(result, str)
@@ -359,8 +369,24 @@ class TestWatchJobRetryConfirmation:
             base=ctx, elicit_result=SimpleNamespace(action="decline", data=None)
         )
         with _auto_fix():
-            result = await watch_job(client_ctx, job_id="100", poll_interval=0)
+            result = await watch_job(client_ctx, job_id="100", poll_interval=0, auto_retry=True)
 
         mock_client.jobs_upload.assert_not_awaited()
         assert isinstance(result, str)
         assert "declined" in result.lower()
+
+
+class TestAutoRetryOptIn:
+    """Resubmission requires an explicit auto_retry=True argument. The
+    default must end the watch with the suggested fix and NOTHING
+    submitted -- even when a client would auto-accept a confirmation
+    prompt (verified live against an auto-accepting client)."""
+
+    async def test_default_ends_watch_without_resubmitting(self, ctx, mock_client):
+        mock_client.rest_get_json = AsyncMock(return_value=FAILED_JOB)
+        with _auto_fix():
+            result = await watch_job(ctx, job_id="100", poll_interval=0)
+
+        assert "auto_retry=True" in result
+        assert "Nothing was submitted" in result
+        mock_client.jobs_upload.assert_not_awaited()

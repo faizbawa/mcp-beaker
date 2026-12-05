@@ -272,7 +272,7 @@ async def submit_job(
     if structural_errors:
         header = "Job XML has structural errors that must be fixed:\n"
         body = "\n".join(f"  - {e}" for e in structural_errors)
-        return header + body
+        tool_error(header + body)
 
     if still_missing and not force:
         parts: list[str] = []
@@ -386,6 +386,19 @@ async def cancel_job(
 async def watch_job(
     ctx: Context,
     job_id: Annotated[str, Field(description="Beaker job ID (e.g. 'J:12345' or '12345').")],
+    auto_retry: Annotated[
+        bool,
+        Field(
+            description=(
+                "Opt in to automatic correction-and-resubmit of failed jobs. "
+                "Default False: when a correctable failure is found, the watch "
+                "ends with the analysis and suggested fix and NOTHING is "
+                "resubmitted (even if a client auto-accepts confirmation "
+                "prompts). With True, each retry still asks for confirmation "
+                "on supporting clients."
+            ),
+        ),
+    ] = False,
     max_retries: Annotated[
         int, Field(description="Max auto-correct-and-resubmit cycles. Default: 2.")
     ] = 2,
@@ -518,7 +531,24 @@ async def watch_job(
 
             corrected_xml = fixed_xml
 
-        # A fix is in hand and retries remain -- ask before resubmitting.
+        # Resubmission is OPT-IN by parameter (default False). The
+        # confirmation prompts below are client-mediated and some clients
+        # auto-accept them (verified live: a silent resubmit occurred via an
+        # auto-accepted confirmation channel); an explicit argument is
+        # auditable in the tool call and cannot be auto-accepted away.
+        if not auto_retry:
+            full_report_parts.append(
+                "\nA correctable failure was found and a fixed XML was "
+                "generated, but automatic resubmission is disabled by "
+                "default. Nothing was submitted. Review the analysis above; "
+                "to proceed, either resubmit manually via submit_job/clone_job "
+                "or re-run watch_job with auto_retry=True (each retry then "
+                "still asks for confirmation on supporting clients)."
+            )
+            break
+
+        # A fix is in hand, retries remain, and the caller opted in -- ask
+        # before resubmitting.
         # On modern/task clients the first round returns an InputRequiredResult
         # (nothing is submitted) and the re-entered call reads the answer; a
         # decline or non-answer ends the watch. Legacy sync clients get an

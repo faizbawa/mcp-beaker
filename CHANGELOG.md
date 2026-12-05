@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [0.8.0] - Unreleased
 
+### Changed (full-surface live validation)
+
+- **`watch_job` resubmission is now opt-in via `auto_retry=True` (default False).** Full-surface live testing verified the server-side fail-closed confirmation works (decline/unanswered/refused all end with nothing submitted, via a neutral client) — but the Claude Code client **auto-accepts the confirmation channel itself**, silently resubmitting despite the guard. Client-mediated consent cannot be enforced server-side, so resubmission now requires an explicit, auditable argument. With `auto_retry=True`, each retry cycle still asks for confirmation on supporting clients; the default ends the watch with the analysis, the suggested fix, and nothing submitted.
+- `submit_job` raises `ToolError` for structural XML validation failures (was a success-shaped return string, hiding failures from clients that check `isError`).
+
 ### Fixed (live validation)
 
 - **`watch_job` auto-retry could resubmit with no confirmation at all** (fail-open,

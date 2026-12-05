@@ -199,8 +199,8 @@ class TestSubmitJob:
             await submit_job(ctx, job_xml="   ")
 
     async def test_structural_errors(self, ctx):
-        result = await submit_job(ctx, job_xml="<job></job>")
-        assert "structural errors" in result.lower() or "Error" in result
+        with pytest.raises(ToolError, match="structural errors"):
+            await submit_job(ctx, job_xml="<job></job>")
 
     async def test_xmlrpc_submit(self, ctx, mock_client):
         """password auth → _use_bkr=False → XML-RPC path (default fixture config)."""
