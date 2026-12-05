@@ -131,58 +131,38 @@ class TestSessionCookieInjection:
         client = _make_client()
         client._session_cookie = "my-cookie"
 
-        captured_cookies = {}
+        seen: dict[str, str | None] = {}
 
-        async def _fake_get(url, *, headers=None, params=None, timeout=None):
-            resp = MagicMock(spec=httpx.Response)
-            resp.url = url
-            resp.status_code = 200
-            resp.raise_for_status = MagicMock()
-            return resp
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["cookie"] = request.headers.get("cookie")
+            return httpx.Response(200, text="ok")
 
-        class FakeAsyncClient:
-            def __init__(self, **kwargs):
-                captured_cookies.update(kwargs.get("cookies", {}))
+        client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            response = await client.rest_get("/test")
+            assert response.status_code == 200
+        finally:
+            await client.aclose()
 
-            async def __aenter__(self):
-                self.get = _fake_get
-                return self
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("mcp_beaker.client.httpx.AsyncClient", FakeAsyncClient):
-            await client.rest_get("/test")
-
-        assert captured_cookies.get("beaker_auth_token") == "my-cookie"
+        assert seen["cookie"] == "beaker_auth_token=my-cookie"
 
     async def test_rest_get_no_cookie_when_not_set(self):
         client = _make_client(auth_method="password", username="u", password="p")
 
-        captured_cookies = {}
+        seen: dict[str, str | None] = {}
 
-        async def _fake_get(url, *, headers=None, params=None, timeout=None):
-            resp = MagicMock(spec=httpx.Response)
-            resp.url = url
-            resp.status_code = 200
-            resp.raise_for_status = MagicMock()
-            return resp
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["cookie"] = request.headers.get("cookie")
+            return httpx.Response(200, text="ok")
 
-        class FakeAsyncClient:
-            def __init__(self, **kwargs):
-                captured_cookies.update(kwargs.get("cookies", {}))
+        client._http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            response = await client.rest_get("/test")
+            assert response.status_code == 200
+        finally:
+            await client.aclose()
 
-            async def __aenter__(self):
-                self.get = _fake_get
-                return self
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("mcp_beaker.client.httpx.AsyncClient", FakeAsyncClient):
-            await client.rest_get("/test")
-
-        assert "beaker_auth_token" not in captured_cookies
+        assert seen["cookie"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -191,22 +171,22 @@ class TestSessionCookieInjection:
 
 
 class TestReauth:
-    def test_reauth_password(self):
+    async def test_reauth_password(self):
         client = _make_client(auth_method="password", username="u", password="p")
         with patch.object(client, "_ensure_password_auth") as mock_pw:
-            client._reauth()
+            await client._reauth()
             mock_pw.assert_called_once()
 
-    def test_reauth_kerberos_http(self):
+    async def test_reauth_kerberos_http(self):
         client = _make_client(kerberos_backend="http")
         with patch.object(client, "_ensure_spnego_auth") as mock_spnego:
-            client._reauth()
+            await client._reauth()
             mock_spnego.assert_called_once()
 
-    def test_reauth_kerberos_bkr_is_noop(self):
+    async def test_reauth_kerberos_bkr_is_noop(self):
         """When bkr backend is selected, _reauth does nothing (bkr handles auth)."""
         client = _make_client(kerberos_backend="bkr")
-        client._reauth()
+        await client._reauth()
 
 
 # ---------------------------------------------------------------------------

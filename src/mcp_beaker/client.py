@@ -14,6 +14,8 @@ import http.client
 import logging
 import ssl
 import xmlrpc.client
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -38,6 +40,36 @@ except ImportError:
     _HAS_GSSAPI = False
 
 logger = logging.getLogger("mcp-beaker")
+
+# Rate-limit handling for REST calls: honor Retry-After on HTTP 429,
+# capped so a hostile/broken server cannot stall the event loop, and
+# give up (raising the mapped error) after this many retries.
+_RATE_LIMIT_MAX_RETRIES = 2
+_RATE_LIMIT_MAX_WAIT_SECONDS = 30.0
+_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 1.0
+
+
+def _retry_after_seconds(value: str | None) -> float:
+    """Parse a ``Retry-After`` header into a wait in seconds.
+
+    Accepts both delta-seconds and HTTP-date forms. The wait is capped at
+    ``_RATE_LIMIT_MAX_WAIT_SECONDS``; a missing or unparseable header
+    falls back to a short default instead of failing open (no wait).
+    """
+    if value:
+        stripped = value.strip()
+        try:
+            return min(float(stripped), _RATE_LIMIT_MAX_WAIT_SECONDS)
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(stripped)
+            except (TypeError, ValueError):
+                when = None
+            if when is not None:
+                delta = (when - datetime.now(tz=UTC)).total_seconds()
+                if delta > 0:
+                    return min(delta, _RATE_LIMIT_MAX_WAIT_SECONDS)
+    return _RATE_LIMIT_DEFAULT_WAIT_SECONDS
 
 
 def _is_anonymous_xmlrpc_fault(exc: BeakerXMLRPCError) -> bool:
@@ -100,6 +132,7 @@ class BeakerClient:
         self._cookie_transport: CookieTransport | None = None
         self._authenticated = False
         self._session_cookie: str | None = None
+        self._http_client: httpx.AsyncClient | None = None
 
     # -- XML-RPC ------------------------------------------------------------
 
@@ -172,6 +205,9 @@ class BeakerClient:
                 f"Kerberos/GSSAPI error during SPNEGO negotiation: {exc}"
             ) from exc
 
+        # NOTE: the httpx.get below is synchronous. This method is always
+        # dispatched via asyncio.to_thread (see _ensure_xmlrpc_auth,
+        # _ensure_rest_auth and _reauth), so it never blocks the event loop.
         verify = self._get_verify()
         response = httpx.get(
             f"{self.config.url}/login",
@@ -192,15 +228,21 @@ class BeakerClient:
         self._authenticated = True
         logger.info("SPNEGO authentication successful for %s", host)
 
-    def _reauth(self) -> None:
-        """Re-authenticate using the configured method after a connection reset."""
+    async def _reauth(self) -> None:
+        """Re-authenticate using the configured method after a connection reset.
+
+        The auth routines are synchronous (XML-RPC login / SPNEGO HTTP
+        exchange), so they run in a worker thread — this method used to
+        call them directly on the event loop, blocking every other tool
+        call for the duration of the login round-trip.
+        """
         if self.config.auth_method == "password":
-            self._ensure_password_auth()
+            await asyncio.to_thread(self._ensure_password_auth)
         elif (
             self.config.auth_method == "kerberos"
             and self.config.kerberos_backend == "http"
         ):
-            self._ensure_spnego_auth()
+            await asyncio.to_thread(self._ensure_spnego_auth)
 
     async def call_xmlrpc(self, method: str, *args: Any) -> Any:
         """Call a Beaker XML-RPC method, handling auth and threading.
@@ -225,7 +267,7 @@ class BeakerClient:
             proxy = self._new_proxy()
             if self._authenticated:
                 self._authenticated = False
-                self._reauth()
+                await self._reauth()
             try:
                 return await asyncio.to_thread(_call, proxy)
             except xmlrpc.client.Fault as exc2:
@@ -241,7 +283,7 @@ class BeakerClient:
                 proxy = self._new_proxy()
                 if self._authenticated:
                     self._authenticated = False
-                    self._reauth()
+                    await self._reauth()
                 try:
                     return await asyncio.to_thread(_call, proxy)
                 except xmlrpc.client.Fault as exc2:
@@ -308,6 +350,110 @@ class BeakerClient:
             return self._ssl_context
         return self.config.ssl_verify
 
+    def _get_http_client(self) -> httpx.AsyncClient:
+        """Return the shared async HTTP client, creating it lazily.
+
+        A single client is reused across every REST call so TCP/TLS
+        connections are pooled instead of being re-established (and
+        re-handshaked) per call. Cookies are supplied per-request rather
+        than baked into the client because the session token can be
+        rotated by re-authentication.
+        """
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                verify=self._get_verify(), follow_redirects=True,
+            )
+        return self._http_client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client. Called from the server lifespan teardown."""
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
+
+    def _auth_cookies(self) -> dict[str, str]:
+        """Session cookies to send on REST requests (empty when anonymous)."""
+        cookies: dict[str, str] = {}
+        if self._session_cookie:
+            cookies["beaker_auth_token"] = self._session_cookie
+        return cookies
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        params: dict[str, str] | list[tuple[str, str]] | None = None,
+        timeout: float = 30.0,
+        ensure_auth: bool = False,
+    ) -> httpx.Response:
+        """Make an HTTP request to the Beaker REST API on the shared client.
+
+        Single consolidation point for GET/POST/PATCH: assembles session
+        cookies, detects login redirects, maps 404/401/403 to typed
+        errors, and honors ``Retry-After`` on HTTP 429 (wait capped at
+        30s, up to 2 retries before raising the mapped error).
+        """
+        if ensure_auth:
+            await self._ensure_rest_auth()
+        url = f"{self.config.url}{path}"
+        client = self._get_http_client()
+        cookies = self._auth_cookies()
+
+        for attempt in range(_RATE_LIMIT_MAX_RETRIES + 1):
+            try:
+                response = await client.request(
+                    method,
+                    url,
+                    json=json_body,
+                    headers=headers,
+                    params=params,
+                    cookies=cookies,
+                    timeout=timeout,
+                )
+                if response.status_code == 429 and attempt < _RATE_LIMIT_MAX_RETRIES:
+                    wait = _retry_after_seconds(response.headers.get("Retry-After"))
+                    logger.info(
+                        "Beaker rate-limited %s %s (HTTP 429, attempt %d/%d); "
+                        "retrying in %.1fs",
+                        method,
+                        path,
+                        attempt + 1,
+                        _RATE_LIMIT_MAX_RETRIES + 1,
+                        wait,
+                    )
+                    await asyncio.sleep(wait)
+                    continue
+                if response.url and "login" in str(response.url):
+                    raise BeakerAuthenticationError(
+                        f"Beaker redirected to login for {path}. "
+                        "This endpoint requires authentication."
+                    )
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    if status == 404:
+                        raise BeakerNotFoundError(f"Not found: {path}") from exc
+                    if status in (401, 403):
+                        raise BeakerAuthenticationError(
+                            f"Authentication failed for {path} (HTTP {status})"
+                        ) from exc
+                    if status == 429:
+                        raise BeakerConnectionError(
+                            f"Beaker rate-limited {path} (HTTP 429) after "
+                            f"{_RATE_LIMIT_MAX_RETRIES} retries."
+                        ) from exc
+                    raise
+                return response
+            except httpx.ConnectError as exc:
+                raise BeakerConnectionError(
+                    f"Could not connect to Beaker at {self.config.url}: {exc}"
+                ) from exc
+        raise AssertionError("unreachable: rate-limit loop always returns or raises")
+
     async def rest_get(
         self,
         path: str,
@@ -316,38 +462,10 @@ class BeakerClient:
         params: dict[str, str] | list[tuple[str, str]] | None = None,
         timeout: float = 30.0,
     ) -> httpx.Response:
-        """Make an authenticated GET request to the Beaker REST API."""
-        url = f"{self.config.url}{path}"
-        verify = self._get_verify()
-        cookies: dict[str, str] = {}
-        session_cookie = getattr(self, "_session_cookie", None)
-        if session_cookie:
-            cookies["beaker_auth_token"] = session_cookie
-        async with httpx.AsyncClient(
-            verify=verify, follow_redirects=True, cookies=cookies,
-        ) as client:
-            try:
-                response = await client.get(url, headers=headers, params=params, timeout=timeout)
-                if response.url and "login" in str(response.url):
-                    raise BeakerAuthenticationError(
-                        f"Beaker redirected to login for {path}. "
-                        "This endpoint requires authentication."
-                    )
-                response.raise_for_status()
-                return response
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if status == 404:
-                    raise BeakerNotFoundError(f"Not found: {path}") from exc
-                if status in (401, 403):
-                    raise BeakerAuthenticationError(
-                        f"Authentication failed for {path} (HTTP {status})"
-                    ) from exc
-                raise
-            except httpx.ConnectError as exc:
-                raise BeakerConnectionError(
-                    f"Could not connect to Beaker at {self.config.url}: {exc}"
-                ) from exc
+        """Make a GET request to the Beaker REST API."""
+        return await self._request(
+            "GET", path, headers=headers, params=params, timeout=timeout,
+        )
 
     async def rest_get_json(
         self,
@@ -387,43 +505,14 @@ class BeakerClient:
         timeout: float = 30.0,
     ) -> httpx.Response:
         """Make an authenticated POST request to the Beaker REST API."""
-        await self._ensure_rest_auth()
-        url = f"{self.config.url}{path}"
-        verify = self._get_verify()
-        cookies: dict[str, str] = {}
-        session_cookie = getattr(self, "_session_cookie", None)
-        if session_cookie:
-            cookies["beaker_auth_token"] = session_cookie
-        async with httpx.AsyncClient(
-            verify=verify, follow_redirects=True, cookies=cookies,
-        ) as client:
-            try:
-                response = await client.post(
-                    url,
-                    json=json_body,
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
-                    timeout=timeout,
-                )
-                if response.url and "login" in str(response.url):
-                    raise BeakerAuthenticationError(
-                        f"Beaker redirected to login for {path}. "
-                        "This endpoint requires authentication."
-                    )
-                response.raise_for_status()
-                return response
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if status == 404:
-                    raise BeakerNotFoundError(f"Not found: {path}") from exc
-                if status in (401, 403):
-                    raise BeakerAuthenticationError(
-                        f"Authentication failed for {path} (HTTP {status})"
-                    ) from exc
-                raise
-            except httpx.ConnectError as exc:
-                raise BeakerConnectionError(
-                    f"Could not connect to Beaker at {self.config.url}: {exc}"
-                ) from exc
+        return await self._request(
+            "POST",
+            path,
+            json_body=json_body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            timeout=timeout,
+            ensure_auth=True,
+        )
 
     async def rest_patch_json(
         self,
@@ -433,43 +522,14 @@ class BeakerClient:
         timeout: float = 30.0,
     ) -> httpx.Response:
         """Make an authenticated PATCH request to the Beaker REST API."""
-        await self._ensure_rest_auth()
-        url = f"{self.config.url}{path}"
-        verify = self._get_verify()
-        cookies: dict[str, str] = {}
-        session_cookie = getattr(self, "_session_cookie", None)
-        if session_cookie:
-            cookies["beaker_auth_token"] = session_cookie
-        async with httpx.AsyncClient(
-            verify=verify, follow_redirects=True, cookies=cookies,
-        ) as client:
-            try:
-                response = await client.patch(
-                    url,
-                    json=json_body,
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
-                    timeout=timeout,
-                )
-                if response.url and "login" in str(response.url):
-                    raise BeakerAuthenticationError(
-                        f"Beaker redirected to login for {path}. "
-                        "This endpoint requires authentication."
-                    )
-                response.raise_for_status()
-                return response
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if status == 404:
-                    raise BeakerNotFoundError(f"Not found: {path}") from exc
-                if status in (401, 403):
-                    raise BeakerAuthenticationError(
-                        f"Authentication failed for {path} (HTTP {status})"
-                    ) from exc
-                raise
-            except httpx.ConnectError as exc:
-                raise BeakerConnectionError(
-                    f"Could not connect to Beaker at {self.config.url}: {exc}"
-                ) from exc
+        return await self._request(
+            "PATCH",
+            path,
+            json_body=json_body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            timeout=timeout,
+            ensure_auth=True,
+        )
 
     @property
     def _use_bkr(self) -> bool:

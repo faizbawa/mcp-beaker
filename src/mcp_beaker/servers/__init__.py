@@ -3,19 +3,60 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.middleware.response_limiting import ResponseLimitingMiddleware
 from pydantic import BaseModel, ConfigDict
 
 from mcp_beaker.client import BeakerClient
 from mcp_beaker.config import BeakerConfig, ServerSettings
+from mcp_beaker.instructions import USAGE_INSTRUCTIONS
 
 __all__ = ["mcp"]
 
 logger = logging.getLogger("mcp-beaker")
+
+
+def _int_env(name: str, default: int, minimum: int) -> int:
+    """Read an int from the environment, falling back to the default on
+    parse errors or values below the minimum (a zero/negative response cap
+    would crash middleware construction at import time)."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+# 2026-07-28 protocol: clients may cache the tool list for this many seconds.
+# Inert for clients that do not negotiate caching.
+CACHE_TTL = _int_env("BEAKER_CACHE_TTL", 300, minimum=0)
+
+# Hard cap on tool responses whose output is unbounded, protecting the
+# client's context (e.g. full job-results XML). Responses over the cap are
+# truncated with an explicit marker.
+#
+# Scoped, not global: ResponseLimitingMiddleware nulls a limited tool's
+# advertised outputSchema (a truncated response cannot honor a declared
+# schema), so fixed-shape tools (whoami, get_job_status, get_system_details,
+# ...) stay unlimited. The tools listed here all return formatted strings
+# whose size scales with the query, and carry no outputSchema to lose.
+MAX_RESPONSE_BYTES = _int_env("BEAKER_MAX_RESPONSE_BYTES", 200_000, minimum=1024)
+
+UNBOUNDED_OUTPUT_TOOLS = [
+    "search_tasks",        # up to 500 formatted task lines
+    "list_systems",        # up to 200 formatted system lines
+    "search_systems",      # advancedsearch results, limit-parameterized
+    "list_distro_trees",   # one formatted block per distro tree
+    "list_jobs",           # full per-job details when fetch_details=true
+    "get_job_results_xml", # raw Beaker results XML — unbounded
+    "get_job_logs",        # one line per log file across all recipes/tasks
+    "get_system_history",  # unbounded activity history entries
+]
 
 
 class LifespanContext(BaseModel):
@@ -39,9 +80,12 @@ async def beaker_lifespan(server: FastMCP) -> AsyncIterator[LifespanContext]:
         logger.info("Enabled tools filter: %s", settings.enabled_tools)
 
     client = BeakerClient(config)
-    yield LifespanContext(client=client, config=config, settings=settings)
-
-    logger.info("Beaker MCP server shutting down.")
+    try:
+        yield LifespanContext(client=client, config=config, settings=settings)
+    finally:
+        # Close the shared httpx connection pool so shutdown is clean.
+        await client.aclose()
+        logger.info("Beaker MCP server shutting down.")
 
 
 def beaker_client(ctx) -> BeakerClient:  # noqa: ANN001
@@ -74,7 +118,16 @@ def check_write_allowed(ctx: object, tool_name: str) -> None:
         raise ToolError(f"'{tool_name}' is not in the enabled tools list.")
 
 
-mcp = FastMCP("Beaker MCP", lifespan=beaker_lifespan)
+mcp = FastMCP(
+    "Beaker MCP",
+    lifespan=beaker_lifespan,
+    instructions=USAGE_INSTRUCTIONS,
+    cache_ttl=CACHE_TTL,
+    cache_scope="private",
+)
+mcp.add_middleware(
+    ResponseLimitingMiddleware(max_size=MAX_RESPONSE_BYTES, tools=UNBOUNDED_OUTPUT_TOOLS)
+)
 
 # Import tool modules to register them with the MCP server.
 # This must happen after mcp is created so the @mcp.tool() decorators can reference it.

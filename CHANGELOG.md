@@ -23,6 +23,37 @@ All notable changes to this project will be documented in this file.
 - `search_tasks` takes a `limit` parameter (default 50, hard max 500).
 - `list_systems` caps results at 200 (previously `limit=0` requested
   page_size=10000).
+- HTTP layer consolidated: the three `rest_*_json` methods shared ~90
+  triplicated lines (cookie assembly, login-redirect detection, error
+  mapping); they now all delegate to one `_request()` helper on a single
+  pooled `httpx.AsyncClient` (created lazily, closed in the lifespan
+  teardown via `client.aclose()`), so REST calls reuse TCP/TLS
+  connections instead of building a fresh client per call. Per-call
+  timeouts are preserved.
+- REST calls now honor `Retry-After` on HTTP 429: the wait is capped at
+  30 seconds and the request is retried up to 2 times before raising the
+  mapped error (a `BeakerConnectionError` explaining the rate limit).
+- Fixed event-loop blocking in the re-auth path: `_reauth()` ran the
+  synchronous XML-RPC login / SPNEGO HTTP exchange directly on the event
+  loop after a stale connection; both now run via `asyncio.to_thread`,
+  matching `_ensure_xmlrpc_auth` / `_ensure_rest_auth`.
+- Tool-list caching hints: the server advertises `cache_ttl=300` /
+  `cache_scope='private'` (2026-07-28 protocol; env-overridable via
+  `BEAKER_CACHE_TTL`), so caching clients stop re-fetching the tool list
+  on every turn.
+- Scoped response limiting: `ResponseLimitingMiddleware` caps output of
+  the unbounded-output tools (`search_tasks`, `list_systems`,
+  `search_systems`, `list_distro_trees`, `list_jobs`,
+  `get_job_results_xml`, `get_job_logs`, `get_system_history`) at
+  200,000 bytes (env-overridable via `BEAKER_MAX_RESPONSE_BYTES`), with
+  an explicit truncation marker. Fixed-shape tools are deliberately left
+  unlimited so they keep their advertised output schemas.
+- Server-level usage instructions (`instructions=` in the MCP handshake):
+  concise Beaker-specific agent guidance — auth model, search vs list,
+  job lifecycle, reservation workflow, write-gating and output-cap
+  behavior.
+- Added `AGENTS.md` at the repo root (commands, architecture, invariants,
+  known gotchas) on the mcp-remote-ssh model.
 
 ### Fixed
 - **Security: the `--read-only` / `--enabled-tools` CLI flags were no-ops.**
