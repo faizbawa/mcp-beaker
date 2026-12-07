@@ -159,8 +159,12 @@ After tasks complete you can keep the system for manual investigation.
 A reservation job STAYS Running for the entire hold — Running is the
 SUCCESS state here. The job only reaches Finished when the reservation
 is released or expires, so do not wait for job-Finished: after the
-install task passes, recipe Running + reservesys result Pass means the
-system is yours. The watchdog shows the remaining hold time.
+install task passes, the reservesys task Running with result Pass means
+the system is yours. The recipe-level status may show either Running or
+Waiting while held — Waiting means the scheduler has nothing left to do
+(the recipe is parked in the hold); judge by the reservesys task's own
+status and result, not the recipe-level label. The watchdog shows the
+remaining hold time.
 
 ### Method 1: <reservesys> element (recommended)
   <reservesys duration="86400"/>          -- 24 hours (default)

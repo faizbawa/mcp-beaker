@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.1] - Unreleased
+
+### Docs
+
+- Reservation-state guidance now covers the Waiting recipe-level display variant: a held reservation may show the recipe as Running OR Waiting (Waiting = scheduler has nothing left to do; the recipe is parked in the hold). Judge by the reservesys task's own status and result, not the recipe-level label. Learned from a live reservation (J:1200587253).
+
 ## [0.8.0] - 2026-12-05
 
 ### Changed (full-surface live validation)

@@ -64,9 +64,13 @@ Ways to hold a machine:
 the success state.** The job only reaches Finished when the reservation
 is released or expires, so do not wait for job-Finished on reservation
 jobs: after `/distribution/install` completes, check `get_job_status` /
-`get_job_results_xml` and treat recipe Running + reservesys result Pass
-as success. `watch_job` polls until the job settles and will not report
-success for a held reservation — stop it once the install passes.
+`get_job_results_xml` and treat the reservesys task Running with result
+Pass as success. The recipe-level status may display as either Running
+or Waiting while held — Waiting means the scheduler has nothing left to
+do (the recipe is parked in the hold); what matters is the reservesys
+task's own status and result, not the recipe-level label. `watch_job`
+polls until the job settles and will not report success for a held
+reservation — stop it once the install passes.
 - `provision_system` (distro tree ID) reinstalls a system you hold;
   `release_system` frees it; `power_system` and `extend_watchdog`
   operate on systems/recipes you already hold.
