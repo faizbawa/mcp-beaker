@@ -460,3 +460,173 @@ class TestWatchJob:
         assert progress.set_message.await_count == 2
         messages = [c.args[0] for c in progress.set_message.await_args_list]
         assert all("poll 1/2" in m or "poll 2/2" in m for m in messages)
+
+    # -- held reservation (/distribution/reservesys) --------------------------
+
+    def _held_reservation_job(self, recipe_status: str) -> dict:
+        """Job JSON for a reservesys job parked in the hold."""
+        return {
+            "id": 100, "status": "Running", "result": "Pass",
+            "whiteboard": "Reservation", "is_finished": False,
+            "submitted_time": "2026-03-12",
+            "owner": {"user_name": "testuser"},
+            "recipesets": [
+                {
+                    "id": 200, "status": recipe_status, "result": "Pass",
+                    "recipes": [
+                        {
+                            "id": 300, "status": recipe_status, "result": "Pass",
+                            "system": {"fqdn": "host-01.example.com"},
+                            "tasks": [
+                                {
+                                    "id": 301, "name": "/distribution/install",
+                                    "status": "Completed", "result": "Pass",
+                                },
+                                {
+                                    "id": 302, "name": "/distribution/reservesys",
+                                    "status": "Running", "result": "Pass",
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    RESULTS_XML_WITH_TIME = (
+        "<job><recipe><task name='/distribution/install' "
+        "status='Completed' result='Pass'/>"
+        "<task name='/distribution/reservesys' status='Running' "
+        "result='Pass' duration='Time Remaining 356395s'/></recipe></job>"
+    )
+
+    async def test_held_reservation_waiting(self, ctx, mock_client):
+        """Recipe Waiting + reservesys Running/Pass: first-poll success report."""
+        mock_client.rest_get_json = AsyncMock(
+            return_value=self._held_reservation_job("Waiting")
+        )
+        mock_client.rest_get_text = AsyncMock(return_value=self.RESULTS_XML_WITH_TIME)
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=10)
+
+        assert "did not finish" not in result
+        assert "host-01.example.com" in result
+        assert "is reserved and held for you" in result
+        assert "R:300" in result
+        assert "Time Remaining 356395s" in result
+        assert "return2beaker.sh" in result
+        assert "extend_watchdog" in result
+        # Detection returns on the FIRST poll -- no budget burned.
+        assert mock_client.rest_get_json.await_count == 1
+
+    async def test_held_reservation_running(self, ctx, mock_client):
+        """Recipe Running (the other display variant) reports the same way."""
+        mock_client.rest_get_json = AsyncMock(
+            return_value=self._held_reservation_job("Running")
+        )
+        mock_client.rest_get_text = AsyncMock(return_value=self.RESULTS_XML_WITH_TIME)
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=10)
+
+        assert "did not finish" not in result
+        assert "host-01.example.com" in result
+        assert "is reserved and held for you" in result
+        assert mock_client.rest_get_json.await_count == 1
+
+    async def test_held_reservation_no_time_available(self, ctx, mock_client):
+        """Hold is still reported as success when the XML fetch fails."""
+        mock_client.rest_get_json = AsyncMock(
+            return_value=self._held_reservation_job("Waiting")
+        )
+        mock_client.rest_get_text = AsyncMock(side_effect=RuntimeError("boom"))
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=10)
+
+        assert "is reserved and held for you" in result
+        assert "Time Remaining" not in result
+        assert mock_client.rest_get_json.await_count == 1
+
+    async def test_held_reservation_progress_message(self, ctx, mock_client):
+        """The poll progress message says 'reserved, holding' on detection."""
+        mock_client.rest_get_json = AsyncMock(
+            return_value=self._held_reservation_job("Waiting")
+        )
+        mock_client.rest_get_text = AsyncMock(return_value=self.RESULTS_XML_WITH_TIME)
+        progress = MagicMock()
+        progress._impl = object()
+        progress.set_total = AsyncMock()
+        progress.set_message = AsyncMock()
+        progress.increment = AsyncMock()
+
+        result = await watch_job(
+            ctx, job_id="100", poll_interval=0, max_polls=5, progress=progress,
+        )
+
+        assert "is reserved and held for you" in result
+        progress.set_message.assert_awaited_once()
+        message = progress.set_message.await_args.args[0]
+        assert "reserved, holding" in message
+        assert "host-01.example.com" in message
+
+    async def test_failed_reservation_install_aborted(self, ctx, mock_client):
+        """Install Aborted is NOT a held reservation: failure path unchanged."""
+        job = self._held_reservation_job("Running")
+        job["status"] = "Aborted"
+        job["result"] = "Fail"
+        job["is_finished"] = True
+        job["recipesets"][0]["status"] = "Aborted"
+        job["recipesets"][0]["result"] = "Fail"
+        recipe = job["recipesets"][0]["recipes"][0]
+        recipe["status"] = "Aborted"
+        recipe["result"] = "Fail"
+        recipe["tasks"][0]["status"] = "Aborted"
+        recipe["tasks"][0]["result"] = "Fail"
+        mock_client.rest_get_json = AsyncMock(return_value=job)
+
+        with patch(
+            "mcp_beaker.servers.jobs.attempt_auto_fix",
+            new_callable=AsyncMock,
+            return_value=("Analysis text here", None),
+        ):
+            result = await watch_job(ctx, job_id="100", poll_interval=0)
+
+        assert "Analysis text here" in result
+        assert "No automatic correction" in result
+        assert "is reserved and held for you" not in result
+
+    async def test_install_aborted_while_job_running_is_not_a_hold(self, ctx, mock_client):
+        """Unfinished job, install Aborted: detector must not report a hold."""
+        job = self._held_reservation_job("Running")
+        job["recipesets"][0]["recipes"][0]["tasks"][0]["status"] = "Aborted"
+        job["recipesets"][0]["recipes"][0]["tasks"][0]["result"] = "Fail"
+        mock_client.rest_get_json = AsyncMock(return_value=job)
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=2)
+
+        assert "is reserved and held for you" not in result
+        assert "did not finish within 2 polls" in result
+
+    async def test_running_job_without_reservesys_polls_as_before(self, ctx, mock_client):
+        """No reservesys task: the hold detector must not short-circuit polling."""
+        job = self._held_reservation_job("Running")
+        job["recipesets"][0]["recipes"][0]["tasks"] = [
+            {"id": 301, "name": "/distribution/install",
+             "status": "Running", "result": "Pass"},
+        ]
+        mock_client.rest_get_json = AsyncMock(return_value=job)
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=3)
+
+        assert "did not finish within 3 polls" in result
+        assert mock_client.rest_get_json.await_count == 3
+
+    async def test_reservesys_not_pass_is_not_a_hold(self, ctx, mock_client):
+        """reservesys present but result not Pass: keep polling (not success)."""
+        job = self._held_reservation_job("Running")
+        job["recipesets"][0]["recipes"][0]["tasks"][1]["result"] = "New"
+        mock_client.rest_get_json = AsyncMock(return_value=job)
+
+        result = await watch_job(ctx, job_id="100", poll_interval=0, max_polls=2)
+
+        assert "is reserved and held for you" not in result
+        assert "did not finish within 2 polls" in result

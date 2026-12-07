@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import xml.etree.ElementTree as ET
 from typing import Annotated, Any
 
 from fastmcp import Context
@@ -427,6 +428,13 @@ async def watch_job(
     one affirmative authorizes exactly one resubmission. Progress is
     reported to clients that request progress notifications. Also works on
     already-finished jobs for post-mortem analysis.
+
+    Held reservations are reported as success: a reservation job
+    (/distribution/install + /distribution/reservesys) intentionally stays
+    un-Finished while it holds the machine, so when the poll detects the
+    hold (install passed, reservesys task Running with result Pass), the
+    watch stops and returns a success report naming the reserved system
+    and the remaining hold time.
     """
     check_write_allowed(ctx, "watch_job")
     numeric_id, err = parse_job_id(job_id)
@@ -489,8 +497,19 @@ async def watch_job(
             status = data.get("status", "Unknown")
             result = data.get("result", "Unknown")
 
+            held = data.pop("_held_reservation", None)
             diagnosis = diagnose_job(data)
             full_report_parts.append(diagnosis)
+
+            if held is not None:
+                # A held reservation IS the success state for a
+                # reservesys job -- report it as such instead of polling
+                # until max_polls against a job that will not finish.
+                time_remaining = await _reservesys_time_remaining(client, current_id)
+                full_report_parts.append(
+                    _format_held_reservation_report(held, time_remaining)
+                )
+                break
 
             is_failed = status in FAILURE_STATUSES or result in FAILURE_RESULTS
             if not is_failed:
@@ -885,10 +904,12 @@ async def _poll_until_done(
 ) -> dict[str, Any] | None:
     """Poll a job until it settles.
 
-    Returns the job data when the job is finished or reaches a positive
-    state, or ``None`` when ``max_polls`` is exceeded. Raises ToolError
-    when the job cannot be fetched. Progress is reported per poll cycle
-    when the client requested progress notifications.
+    Returns the job data when the job is finished, reaches a positive
+    state, or is detected as a held reservation (the data then carries an
+    ``_held_reservation`` marker), or ``None`` when ``max_polls`` is
+    exceeded. Raises ToolError when the job cannot be fetched. Progress is
+    reported per poll cycle when the client requested progress
+    notifications.
     """
     max_polls = max(max_polls, 1)
     # Progress is dependency-injected by FastMCP when invoked through the
@@ -910,6 +931,23 @@ async def _poll_until_done(
         is_finished = data.get("is_finished", False)
 
         if is_finished or status not in RUNNING_STATUSES:
+            return data
+
+        # A reservesys job holds the machine by staying un-Finished: the
+        # recipe parks in Running/Waiting with the reservesys task Running
+        # and result Pass. That is a SUCCESS terminal state for the watch
+        # -- return on the first poll where it holds instead of burning
+        # the whole poll budget (observed live: J:1200580468 Running,
+        # J:1200587253 Waiting).
+        held = _detect_held_reservation(data)
+        if held is not None:
+            if bound:
+                await progress.set_message(
+                    f"Job J:{numeric_id}: system {held['fqdn'] or 'unknown'} "
+                    "reserved, holding"
+                )
+                await progress.increment()
+            data["_held_reservation"] = held
             return data
 
         is_positive = result not in FAILURE_RESULTS and status in POSITIVE_SETTLED_STATUSES
@@ -944,3 +982,108 @@ async def _poll_until_done(
         max_polls,
     )
     return None
+
+
+# ---------------------------------------------------------------------------
+# Held-reservation detection (/distribution/reservesys success state)
+# ---------------------------------------------------------------------------
+
+RESERVESYS_TASK_NAME = "/distribution/reservesys"
+INSTALL_TASK_NAME = "/distribution/install"
+# A held recipe may display as either: Running (task still nominally
+# active) or Waiting (the scheduler has nothing left to do; the recipe is
+# parked in the hold).
+HELD_RECIPE_STATUSES = {"Running", "Waiting"}
+
+
+def _detect_held_reservation(data: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect a job parked in a successful /distribution/reservesys hold.
+
+    All of these must hold: the job is not Finished; a recipe is Running
+    or Waiting; its task list has a /distribution/reservesys task that is
+    Running with result Pass; and the /distribution/install task, when
+    present, is Completed with result Pass. Returns the hold details
+    (system FQDN, recipe ID) or None. Works on the plain job JSON the
+    poll loop already fetched -- no extra request needed.
+    """
+    if data.get("is_finished", False):
+        return None
+    for rs in data.get("recipesets") or []:
+        for recipe in rs.get("recipes") or []:
+            if recipe.get("status") not in HELD_RECIPE_STATUSES:
+                continue
+            tasks = recipe.get("tasks") or []
+            reservesys = next(
+                (t for t in tasks if t.get("name") == RESERVESYS_TASK_NAME), None
+            )
+            if reservesys is None:
+                continue
+            if (
+                reservesys.get("status") != "Running"
+                or reservesys.get("result") != "Pass"
+            ):
+                continue
+            install = next(
+                (t for t in tasks if t.get("name") == INSTALL_TASK_NAME), None
+            )
+            if install is not None and not (
+                install.get("status") == "Completed"
+                and install.get("result") == "Pass"
+            ):
+                continue
+            system = recipe.get("system")
+            fqdn = system.get("fqdn", "") if isinstance(system, dict) else ""
+            logger.info(
+                "Held reservation detected (recipe R:%s, system %s).",
+                recipe.get("id", "?"),
+                fqdn or "unknown",
+            )
+            return {"recipe_id": recipe.get("id", "?"), "fqdn": fqdn}
+    return None
+
+
+async def _reservesys_time_remaining(client: Any, numeric_id: str) -> str | None:
+    """Best-effort remaining-hold time for a detected reservation.
+
+    Fetches the job results XML once and returns the reservesys task's
+    duration attribute (Beaker reports it as ``Time Remaining ...`` while
+    the hold is active). Any failure returns None -- the hold report is
+    still useful without it.
+    """
+    try:
+        xml_text = await client.rest_get_text(f"/jobs/{numeric_id}.xml")
+        # Beaker hub XML, same trust level as utils/diagnosis.py's parsing.
+        root = ET.fromstring(xml_text)  # noqa: S314
+    except Exception as exc:
+        logger.debug("Could not fetch hold time for J:%s: %s", numeric_id, exc)
+        return None
+    for task_el in root.iter("task"):
+        if task_el.get("name") == RESERVESYS_TASK_NAME:
+            duration = task_el.get("duration", "")
+            if duration:
+                return duration
+            return None
+    return None
+
+
+def _format_held_reservation_report(
+    held: dict[str, Any], time_remaining: str | None
+) -> str:
+    """Success report for a held reservation, appended after the diagnosis."""
+    fqdn = held.get("fqdn") or "unknown system"
+    recipe_id = held.get("recipe_id", "?")
+    lines = [
+        "\nJob completed successfully -- held reservation detected.",
+        f"System {fqdn} is reserved and held for you (recipe R:{recipe_id}).",
+        "The job intentionally stays in this state until the reservation "
+        "is released (run return2beaker.sh on the guest, or release via "
+        "the API) or expires.",
+    ]
+    if time_remaining:
+        lines.append(f"Reservation time remaining: {time_remaining}")
+    lines.append(
+        "watch_job will not report further. Use get_job_status to check "
+        "the hold, extend_watchdog to extend it, and release the system "
+        "when you are done."
+    )
+    return "\n".join(lines)

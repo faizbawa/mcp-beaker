@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [0.8.1] - Unreleased
 
+### Changed
+
+- **`watch_job` now reports a held reservation as success.** A reservation job (`/distribution/install` + `/distribution/reservesys`) stays un-Finished for the entire hold, so the watch used to poll until `max_polls` and end with "did not finish within N polls" — reading as failure while the machine sat there successfully reserved (observed live twice: J:1200580468 recipe Running, J:1200587253 recipe Waiting). The poll loop now detects the hold (job not finished; recipe Running or Waiting; reservesys task Running with result Pass; install task, if present, Completed with result Pass — all from the job JSON it already fetches) and stops on the first poll where the state holds, returning the normal success report plus a reservation section: the held system's FQDN and recipe ID, the remaining hold time (from the results XML, best-effort), and pointers to `get_job_status` / `extend_watchdog` / release. Normal test jobs (no reservesys task) and failed reservations (install failed, reservesys result not Pass) behave exactly as before.
+
 ### Docs
 
 - Reservation-state guidance now covers the Waiting recipe-level display variant: a held reservation may show the recipe as Running OR Waiting (Waiting = scheduler has nothing left to do; the recipe is parked in the hold). Judge by the reservesys task's own status and result, not the recipe-level label. Learned from a live reservation (J:1200587253).

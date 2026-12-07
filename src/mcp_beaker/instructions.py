@@ -34,7 +34,10 @@ distros, and test jobs.
    poll forever; progress updates flow to clients that request them.
    Correctable failures end the watch with a suggested fix (nothing is
    resubmitted unless you pass `auto_retry=True`, and each retry still
-   asks for confirmation).
+   asks for confirmation). Held reservations are reported as success:
+   when the watch detects the hold (install passed, reservesys task
+   Running with result Pass), it stops and returns a report naming the
+   reserved system and the remaining hold time.
 4. `get_job_logs` for log URLs and `get_job_results_xml` for the
    results XML when diagnosing failures; `cancel_job` / `clone_job` /
    `set_job_response` to manage the job afterwards.
@@ -63,14 +66,15 @@ Ways to hold a machine:
 **A reservesys job stays Running while it holds the machine — that IS
 the success state.** The job only reaches Finished when the reservation
 is released or expires, so do not wait for job-Finished on reservation
-jobs: after `/distribution/install` completes, check `get_job_status` /
-`get_job_results_xml` and treat the reservesys task Running with result
-Pass as success. The recipe-level status may display as either Running
-or Waiting while held — Waiting means the scheduler has nothing left to
-do (the recipe is parked in the hold); what matters is the reservesys
-task's own status and result, not the recipe-level label. `watch_job`
-polls until the job settles and will not report success for a held
-reservation — stop it once the install passes.
+jobs: after `/distribution/install` completes, treat the reservesys
+task Running with result Pass as success. The recipe-level status may
+display as either Running or Waiting while held — Waiting means the
+scheduler has nothing left to do (the recipe is parked in the hold);
+what matters is the reservesys task's own status and result, not the
+recipe-level label. `watch_job` detects this hold and reports the
+reservation as success (naming the system and the remaining hold
+time); afterwards use `get_job_status` to check the hold and
+`extend_watchdog` to extend it.
 - `provision_system` (distro tree ID) reinstalls a system you hold;
   `release_system` frees it; `power_system` and `extend_watchdog`
   operate on systems/recipes you already hold.

@@ -164,7 +164,10 @@ the system is yours. The recipe-level status may show either Running or
 Waiting while held — Waiting means the scheduler has nothing left to do
 (the recipe is parked in the hold); judge by the reservesys task's own
 status and result, not the recipe-level label. The watchdog shows the
-remaining hold time.
+remaining hold time. The watch_job tool detects this hold and reports
+the reservation as success (naming the system and the remaining hold
+time); afterwards use get_job_status to check the hold and
+extend_watchdog to extend it.
 
 ### Method 1: <reservesys> element (recommended)
   <reservesys duration="86400"/>          -- 24 hours (default)
